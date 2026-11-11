@@ -9,7 +9,7 @@ import {
   type StepCategory, 
   type StepType 
 } from '@/lib/db/schema';
-import { eq, and, asc } from 'drizzle-orm';
+import { eq, and, asc, inArray } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 
 export type CustomStepInput = {
@@ -188,6 +188,48 @@ export async function markStepReverted(stepId: number, reason?: string) {
     .returning();
   revalidatePath(`/releases/${step.releaseId}`);
   return step;
+}
+
+/** Reset a tenant's done (and optionally skipped) steps across deploy + verify so Play can re-run them. */
+export async function startOverCustomerSteps(
+  releaseId: number,
+  customerId: number,
+  options?: { includeSkipped?: boolean }
+) {
+  const includeSkipped = options?.includeSkipped ?? true;
+
+  const steps = await db.query.customerSteps.findMany({
+    where: and(
+      eq(customerSteps.releaseId, releaseId),
+      eq(customerSteps.customerId, customerId)
+    ),
+  });
+
+  if (steps.some((s) => s.status === 'running')) {
+    throw new Error('Cannot start over while a step is still running');
+  }
+
+  const resettable = steps.filter(
+    (s) => s.status === 'done' || (includeSkipped && s.status === 'skipped')
+  );
+
+  if (resettable.length === 0) {
+    return { revertedIds: [] as number[], deployCount: 0, verifyCount: 0 };
+  }
+
+  const revertedIds = resettable.map((s) => s.id);
+  await db
+    .update(customerSteps)
+    .set({ status: 'reverted', updatedAt: new Date() })
+    .where(inArray(customerSteps.id, revertedIds));
+
+  revalidatePath(`/releases/${releaseId}`);
+
+  return {
+    revertedIds,
+    deployCount: resettable.filter((s) => s.category === 'deploy').length,
+    verifyCount: resettable.filter((s) => s.category === 'verify').length,
+  };
 }
 
 export async function skipStep(stepId: number, reason: string) {

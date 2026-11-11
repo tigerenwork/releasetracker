@@ -2,13 +2,17 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Plus, CheckCircle, Circle, SkipForward, RotateCcw, FileText, Edit, Loader2, XCircle, Play } from 'lucide-react';
+import { CheckCircle, Circle, SkipForward, RotateCcw, FileText, Loader2, XCircle, Play } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { StepDetailPanel } from '@/components/steps/step-detail-panel';
 import { AddCustomStepDialog } from '@/components/steps/add-custom-step-dialog';
 import { RUN_CUSTOMER_EVENT } from '@/components/releases/auto-run-controls';
+import {
+  CUSTOMER_STEPS_PATCHED_EVENT,
+  StartOverCustomerButton,
+} from '@/components/releases/start-over-customer-button';
 
 interface ReleaseMatrixClientProps {
   stepsByCluster: any;
@@ -59,6 +63,34 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, readO
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stepsData]);
+
+  // Start-over (and similar bulk patches) are dispatched from either matrix so
+  // Deploy + Verify stay in sync without waiting for router.refresh().
+  useEffect(() => {
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent<{ stepIds: number[]; patch: Record<string, any> }>).detail;
+      if (!detail?.stepIds?.length || !detail.patch) return;
+      const idSet = new Set(detail.stepIds);
+      setStepsData((prev: any) => {
+        const next: any = {};
+        for (const [key, clusterData] of Object.entries(prev)) {
+          const customers: any = {};
+          for (const [cid, customerData] of Object.entries((clusterData as any).customers)) {
+            customers[cid] = {
+              ...(customerData as any),
+              steps: (customerData as any).steps.map((s: any) =>
+                idSet.has(s.id) ? { ...s, ...detail.patch } : s
+              ),
+            };
+          }
+          next[key] = { ...(clusterData as any), customers };
+        }
+        return next;
+      });
+    };
+    window.addEventListener(CUSTOMER_STEPS_PATCHED_EVENT, listener);
+    return () => window.removeEventListener(CUSTOMER_STEPS_PATCHED_EVENT, listener);
+  }, []);
 
   const clusters = Object.values(stepsData);
 
@@ -250,6 +282,15 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, readO
                                 >
                                   <Play className="w-3.5 h-3.5" />
                                 </Button>
+                              )}
+                              {!readOnly && (
+                                <StartOverCustomerButton
+                                  releaseId={releaseId}
+                                  customerId={customer.customer.id}
+                                  customerName={customer.customer.name}
+                                  steps={customer.steps}
+                                  onComplete={() => router.refresh()}
+                                />
                               )}
                               {!readOnly && (
                                 <AddCustomStepDialog
