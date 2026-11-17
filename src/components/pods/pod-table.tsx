@@ -81,7 +81,11 @@ export function PodTable({ pods, namespace, kubeContext, onPodsChanged }: PodTab
                     )}
                   </span>
                 </TableCell>
-                <TableCell className="font-mono text-xs">{pod.name}</TableCell>
+                <TableCell className="font-mono text-xs">
+                  <div className="max-w-[240px] truncate" title={pod.name}>
+                    {pod.name}
+                  </div>
+                </TableCell>
                 <TableCell>
                   <Badge className={statusBadgeClass(pod.status)}>{pod.status}</Badge>
                 </TableCell>
@@ -140,7 +144,9 @@ export function PodTable({ pods, namespace, kubeContext, onPodsChanged }: PodTab
                           {containers.map((container) => (
                             <TableRow key={container.name}>
                               <TableCell className="font-mono text-xs">
-                                {container.name}
+                                <div className="max-w-[200px] truncate" title={container.name}>
+                                  {container.name}
+                                </div>
                               </TableCell>
                               <TableCell>
                                 <Badge className={statusBadgeClass(container.state)}>
@@ -157,13 +163,26 @@ export function PodTable({ pods, namespace, kubeContext, onPodsChanged }: PodTab
                               </TableCell>
                               <TableCell>{formatRelativeTime(container.startedAt)}</TableCell>
                               <TableCell>
-                                {container.lastTerminatedAt
-                                  ? `${formatRelativeTime(container.lastTerminatedAt)}${
-                                      container.lastTerminatedReason
-                                        ? ` (${container.lastTerminatedReason})`
-                                        : ''
-                                    }`
-                                  : '—'}
+                                <div
+                                  className="max-w-[220px] truncate"
+                                  title={
+                                    container.lastTerminatedAt
+                                      ? `${formatRelativeTime(container.lastTerminatedAt)}${
+                                          container.lastTerminatedReason
+                                            ? ` (${container.lastTerminatedReason})`
+                                            : ''
+                                        }`
+                                      : undefined
+                                  }
+                                >
+                                  {container.lastTerminatedAt
+                                    ? `${formatRelativeTime(container.lastTerminatedAt)}${
+                                        container.lastTerminatedReason
+                                          ? ` (${container.lastTerminatedReason})`
+                                          : ''
+                                      }`
+                                    : '—'}
+                                </div>
                               </TableCell>
                               {namespace && (
                                 <TableCell>
