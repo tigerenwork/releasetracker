@@ -40,25 +40,6 @@ export type ConfigMapHistoryEntry = {
   deletedKeys: number;
 };
 
-/** Pull previous values for keys touched by a patch from a full data map. */
-export function beforeValuesFromData(
-  data: Record<string, string>,
-  patch: { set: Record<string, string>; delete: string[] }
-): Record<string, string> {
-  const before: Record<string, string> = {};
-  for (const key of Object.keys(patch.set)) {
-    if (Object.prototype.hasOwnProperty.call(data, key)) {
-      before[key] = data[key];
-    }
-  }
-  for (const key of patch.delete) {
-    if (Object.prototype.hasOwnProperty.call(data, key)) {
-      before[key] = data[key];
-    }
-  }
-  return before;
-}
-
 /**
  * Persist a ConfigMap edit: append to the audit history and upsert the
  * last-edit cache used by the "Last edited …" line.

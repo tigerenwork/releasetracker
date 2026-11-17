@@ -22,11 +22,8 @@ import {
   type PodInfo,
 } from '@/lib/services/agent-bridge';
 import { appFromPodName } from '@/lib/grafana';
-import {
-  recordConfigMapEdit,
-  beforeValuesFromData,
-} from '@/lib/actions/config-map-edits';
-import { parseConfigMapContent } from '@/lib/configmap-content';
+import { recordConfigMapEdit } from '@/lib/actions/config-map-edits';
+import { parseConfigMapContent, beforeValuesFromData } from '@/lib/configmap-content';
 
 interface ConfigMapExecutorProps {
   stepId: number;

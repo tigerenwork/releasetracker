@@ -19,12 +19,9 @@
 
 import { agentBridge, type ExecutionContext, type ExecutionResult, type PodInfo } from './agent-bridge';
 import { buildSqlScript, type SqlClient } from '@/lib/sql-script';
-import { parseConfigMapContent } from '@/lib/configmap-content';
+import { parseConfigMapContent, beforeValuesFromData } from '@/lib/configmap-content';
 import { appFromPodName } from '@/lib/grafana';
-import {
-  recordConfigMapEdit,
-  beforeValuesFromData,
-} from '@/lib/actions/config-map-edits';
+import { recordConfigMapEdit } from '@/lib/actions/config-map-edits';
 import {
   getCustomerRunPlan,
   markStepRunning,

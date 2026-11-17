@@ -67,6 +67,28 @@ export function parseConfigMapContent(text: string): ConfigMapContent {
 }
 
 /**
+ * Pull previous values for keys touched by a patch from a full data map.
+ * Pure function, usable from client components.
+ */
+export function beforeValuesFromData(
+  data: Record<string, string>,
+  patch: { set: Record<string, string>; delete: string[] }
+): Record<string, string> {
+  const before: Record<string, string> = {};
+  for (const key of Object.keys(patch.set)) {
+    if (Object.prototype.hasOwnProperty.call(data, key)) {
+      before[key] = data[key];
+    }
+  }
+  for (const key of patch.delete) {
+    if (Object.prototype.hasOwnProperty.call(data, key)) {
+      before[key] = data[key];
+    }
+  }
+  return before;
+}
+
+/**
  * Canonical text emitted by the structured editor: set lines first, then
  * -KEY delete lines. Rows with empty keys are dropped.
  */

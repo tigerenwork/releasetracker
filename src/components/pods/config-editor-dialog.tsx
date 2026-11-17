@@ -38,8 +38,8 @@ import { formatRelativeTime } from '@/components/pods/pod-utils';
 import {
   recordConfigMapEdit,
   getLastConfigMapEdit,
-  beforeValuesFromData,
 } from '@/lib/actions/config-map-edits';
+import { beforeValuesFromData } from '@/lib/configmap-content';
 import { ConfigMapHistoryPanel } from '@/components/pods/config-map-history-panel';
 
 interface ConfigEditorDialogProps {

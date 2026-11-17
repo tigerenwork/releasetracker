@@ -52,7 +52,7 @@ DDL also lives in `CREATE_TABLES_SQL` + `migrateSqlite` / `migrateTurso` in `src
 `src/lib/actions/config-map-edits.ts`:
 
 - `recordConfigMapEdit(input)` — **insert** history, then upsert last-edit cache. Accepts `source`, optional `before` / `releaseId` / `stepId`. When history is empty and `before` is provided, inserts an `init` baseline row first.
-- `beforeValuesFromData(data, patch)` — helper to extract previous values for touched keys.
+- `beforeValuesFromData(data, patch)` — helper to extract previous values for touched keys (lives in `src/lib/configmap-content.ts`, since a `'use server'` module may only export async functions).
 - `getLastConfigMapEdit(...)` — unchanged summary for the editor header.
 - `getConfigMapEditHistory(..., limit?)` — newest-first list (default 50, max 200).
 
