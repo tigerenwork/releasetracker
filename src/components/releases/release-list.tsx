@@ -5,6 +5,11 @@ import { useState } from 'react';
 import { Package, Play, Archive, RotateCcw, Copy, Edit, Trash2, ChevronDown, ChevronUp, ArrowUpDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { ActivateReleaseDialog } from '@/components/releases/activate-release-dialog';
+import type {
+  CustomerWithCluster,
+  CollectionOption,
+} from '@/components/customers/customer-multi-picker';
 import {
   Table,
   TableBody,
@@ -35,6 +40,8 @@ import type { Release } from '@/lib/db/schema';
 interface ReleaseListProps {
   releases: Release[];
   showActions?: boolean;
+  customers?: CustomerWithCluster[];
+  collections?: CollectionOption[];
 }
 
 type SortField = 'name' | 'type' | 'status' | 'createdAt' | 'releaseDate';
@@ -60,9 +67,10 @@ function getStatusColor(status: string) {
   return statusColors[status] || 'bg-slate-100 text-slate-800';
 }
 
-export function ReleaseList({ releases, showActions = true }: ReleaseListProps) {
+export function ReleaseList({ releases, showActions = true, customers = [], collections }: ReleaseListProps) {
   const [sortField, setSortField] = useState<SortField>('createdAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
+  const [activateTarget, setActivateTarget] = useState<Release | null>(null);
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -108,10 +116,10 @@ export function ReleaseList({ releases, showActions = true }: ReleaseListProps) 
       : <ChevronDown className="w-3 h-3 ml-1 text-slate-600" />;
   };
 
-  async function handleActivate(id: number) {
+  async function handleActivate(id: number, customerIds: number[]) {
     try {
       const { activateRelease } = await import('@/lib/actions/releases');
-      await activateRelease(id);
+      await activateRelease(id, customerIds);
       window.location.reload();
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Failed to activate release');
@@ -276,7 +284,7 @@ export function ReleaseList({ releases, showActions = true }: ReleaseListProps) 
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       {release.status === 'draft' && (
-                        <DropdownMenuItem onClick={() => handleActivate(release.id)}>
+                        <DropdownMenuItem onClick={() => setActivateTarget(release)}>
                           <Play className="w-4 h-4 mr-2" />
                           Activate
                         </DropdownMenuItem>
@@ -338,6 +346,18 @@ export function ReleaseList({ releases, showActions = true }: ReleaseListProps) 
           ))}
         </TableBody>
       </Table>
+
+      {activateTarget && (
+        <ActivateReleaseDialog
+          releaseId={activateTarget.id}
+          releaseName={activateTarget.name || 'Untitled Release'}
+          customers={customers}
+          collections={collections}
+          isOpen={!!activateTarget}
+          onClose={() => setActivateTarget(null)}
+          onActivate={(customerIds) => handleActivate(activateTarget.id, customerIds)}
+        />
+      )}
     </div>
   );
 }
