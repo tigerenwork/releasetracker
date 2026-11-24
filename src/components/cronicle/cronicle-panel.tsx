@@ -640,7 +640,7 @@ export function CroniclePanel({ clusterId, clusterName, config }: CroniclePanelP
     <div className="space-y-6">
       {/* Toolbar: swaps to bulk actions while events are selected */}
       {selection.size > 0 ? (
-        <div className="flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2">
           <span className="text-sm font-medium text-blue-900">
             {bulk ? `Working ${bulk.done}/${bulk.total}…` : `${selection.size} selected`}
           </span>
@@ -706,7 +706,7 @@ export function CroniclePanel({ clusterId, clusterName, config }: CroniclePanelP
           </Button>
         </div>
       ) : (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Select value={selectedCategory} onValueChange={setSelectedCategory}>
             <SelectTrigger className="w-56">
               <SelectValue placeholder="All categories" />
@@ -996,7 +996,7 @@ export function CroniclePanel({ clusterId, clusterName, config }: CroniclePanelP
                             </span>
                           </Button>
                           <button
-                            className="min-w-0 break-all text-left hover:text-blue-600 hover:underline"
+                            className="min-w-0 whitespace-normal break-all text-left hover:text-blue-600 hover:underline"
                             onClick={() => setEditEvent(event)}
                             title={`${event.title} — click to edit`}
                           >
