@@ -364,7 +364,7 @@ function StepList({ steps, category, releaseId, onUpdate }: StepListProps) {
               Add Step
             </Button>
           </DialogTrigger>
-          <DialogContent className="max-w-2xl">
+          <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Add {category} Step</DialogTitle>
             </DialogHeader>
@@ -523,7 +523,7 @@ function SortableStepItem({ step, index, onDelete, onUpdate }: SortableStepItemP
             <Pencil className="w-4 h-4" />
           </Button>
         </DialogTrigger>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Edit Step</DialogTitle>
           </DialogHeader>
