@@ -18,7 +18,7 @@ import { createCustomer, updateCustomer } from '@/lib/actions/customers';
 import { updateCustomerJenkinsConfig, getCustomerJenkinsConfig } from '@/lib/actions/jenkins';
 import { listServices } from '@/lib/jenkins/browser';
 import { Plus, Trash2 } from 'lucide-react';
-import type { Customer, Cluster } from '@/lib/db/schema';
+import type { Customer, Cluster, CustomerEnvironment } from '@/lib/db/schema';
 
 type JenkinsMapping = {
   view?: string;
@@ -72,6 +72,7 @@ export function CustomerForm({ customer, clusters, jenkinsConfig, isEdit = false
         clusterId: parseInt(formData.get('clusterId') as string),
         namespace: formData.get('namespace') as string,
         name: formData.get('name') as string,
+        environment: formData.get('environment') as CustomerEnvironment,
         description: formData.get('description') as string || undefined,
         websiteUrl: formData.get('websiteUrl') as string || undefined,
       };
@@ -157,6 +158,27 @@ export function CustomerForm({ customer, clusters, jenkinsConfig, isEdit = false
             />
             <p className="text-sm text-slate-500">
               Kubernetes namespace for this customer
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="environment">Environment *</Label>
+            <Select
+              name="environment"
+              defaultValue={customer?.environment === 'unassigned' ? undefined : customer?.environment}
+              required
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="Select Test, UAT, or Production" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="test">Test</SelectItem>
+                <SelectItem value="uat">UAT</SelectItem>
+                <SelectItem value="production">Production</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-sm text-slate-500">
+              Used for release enrollment validation and Jenkins branch selection. Existing releases keep their original environment snapshot.
             </p>
           </div>
 

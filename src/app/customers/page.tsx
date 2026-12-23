@@ -45,6 +45,7 @@ export default async function CustomersPage({ searchParams }: CustomersPageProps
     id: c.id,
     name: c.name,
     namespace: c.namespace,
+    environment: c.environment,
     cluster: {
       id: c.cluster?.id ?? 0,
       name: c.cluster?.name ?? 'Unknown Cluster',

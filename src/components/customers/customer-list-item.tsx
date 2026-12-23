@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { Edit, Trash2, Globe } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { customerEnvironmentLabel } from '@/lib/services/release-environment';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,9 +37,12 @@ export function CustomerListItem({ customer }: CustomerListItemProps) {
   return (
     <div className="flex items-center gap-4 px-4 py-3 bg-white border-b last:border-b-0 hover:bg-slate-50 transition-colors">
       <div className="flex-1 min-w-0">
-        <Link href={`/customers/${customer.id}`} className="font-medium text-slate-900 hover:underline">
-          {customer.name}
-        </Link>
+        <div className="flex items-center gap-2">
+          <Link href={`/customers/${customer.id}`} className="font-medium text-slate-900 hover:underline">
+            {customer.name}
+          </Link>
+          <Badge variant="outline">{customerEnvironmentLabel(customer.environment)}</Badge>
+        </div>
         {customer.description && (
           <p className="text-sm text-slate-500 truncate">{customer.description}</p>
         )}

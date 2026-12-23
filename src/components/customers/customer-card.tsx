@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { Users, Edit, Trash2, Server, Globe } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { customerEnvironmentLabel } from '@/lib/services/release-environment';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   AlertDialog,
@@ -46,6 +48,7 @@ export function CustomerCard({ customer }: CustomerCardProps) {
               <CardDescription className="flex items-center gap-1 mt-1">
                 <Server className="w-3 h-3" />
                 {customer.cluster?.name || 'Unknown Cluster'}
+                <Badge variant="outline" className="ml-1">{customerEnvironmentLabel(customer.environment)}</Badge>
               </CardDescription>
             </div>
           </div>

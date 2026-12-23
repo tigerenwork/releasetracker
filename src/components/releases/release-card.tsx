@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useState } from 'react';
 import { Package, Edit, Trash2, Play, Archive, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -22,7 +23,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { activateRelease, archiveRelease, deleteRelease, cloneRelease } from '@/lib/actions/releases';
+import { activateRelease, archiveRelease, deleteRelease } from '@/lib/actions/releases';
+import { CloneReleaseDialog } from '@/components/releases/clone-release-dialog';
+import { releaseEnvironmentScopeLabel } from '@/lib/services/release-environment';
 import type { Release } from '@/lib/db/schema';
 
 interface ReleaseCardProps {
@@ -51,7 +54,10 @@ function getStatusColor(status: string) {
 }
 
 export function ReleaseCard({ release, showActions = true }: ReleaseCardProps) {
+  const [cloneOpen, setCloneOpen] = useState(false);
+
   async function handleActivate() {
+    if (release.environmentScope === 'production' && !confirm('Activate this Production release for all compatible production customers?')) return;
     try {
       await activateRelease(release.id);
       window.location.reload();
@@ -78,16 +84,6 @@ export function ReleaseCard({ release, showActions = true }: ReleaseCardProps) {
     }
   }
 
-  async function handleClone() {
-    try {
-      const newName = `${release.name} (Copy)`;
-      await cloneRelease(release.id, newName);
-      window.location.reload();
-    } catch (error) {
-      alert(error instanceof Error ? error.message : 'Failed to clone release');
-    }
-  }
-
   return (
     <Card className="flex flex-col h-full">
       <CardHeader className="pb-3">
@@ -104,6 +100,9 @@ export function ReleaseCard({ release, showActions = true }: ReleaseCardProps) {
                 </Badge>
                 <Badge className={getStatusColor(release.status || '')} variant="secondary">
                   {release.status}
+                </Badge>
+                <Badge variant="outline">
+                  {releaseEnvironmentScopeLabel(release.environmentScope)}
                 </Badge>
               </CardDescription>
             </div>
@@ -123,7 +122,7 @@ export function ReleaseCard({ release, showActions = true }: ReleaseCardProps) {
                       Activate
                     </DropdownMenuItem>
                   )}
-                  <DropdownMenuItem onClick={handleClone}>
+                  <DropdownMenuItem onClick={() => setCloneOpen(true)}>
                     <Copy className="w-4 h-4 mr-2" />
                     Clone
                   </DropdownMenuItem>
@@ -197,6 +196,7 @@ export function ReleaseCard({ release, showActions = true }: ReleaseCardProps) {
           </Link>
         </div>
       </CardContent>
+      <CloneReleaseDialog release={cloneOpen ? release : null} onClose={() => setCloneOpen(false)} />
     </Card>
   );
 }

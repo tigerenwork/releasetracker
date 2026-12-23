@@ -13,6 +13,7 @@ import { ReleaseMatrixClient } from '@/components/releases/release-matrix-client
 import { ReleaseActions } from '@/components/releases/release-actions';
 import { ReleaseDescription } from '@/components/releases/release-description';
 import { AutoRunControls } from '@/components/releases/auto-run-controls';
+import { isEnvironmentAllowed, releaseEnvironmentScopeLabel } from '@/lib/services/release-environment';
 
 interface ReleaseDetailPageProps {
   params: Promise<{
@@ -68,6 +69,10 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
     listCollections(),
   ]);
 
+  const scopeCompatibleCustomers = release.environmentScope
+    ? allCustomers.filter((customer) => isEnvironmentAllowed(release.environmentScope!, customer.environment))
+    : allCustomers;
+
   // Collection chips for the activate / add-customer dialogs (active members only)
   const collectionOptions = collections.map((collection) => ({
     id: collection.id,
@@ -98,6 +103,7 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
     name: row.customer.name,
     namespace: row.customer.namespace,
     clusterName: row.customer.cluster?.name ?? null,
+    environment: row.environment,
     eligibleStepCount: eligibleCounts.get(row.customerId) ?? 0,
   }));
 
@@ -124,6 +130,7 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
               <h1 className="text-3xl font-bold text-slate-900">{release.name || 'Untitled Release'}</h1>
               <Badge className={getTypeColor(release.type || '')}>{release.type}</Badge>
               <Badge className={getStatusColor(release.status || '')}>{release.status}</Badge>
+              <Badge variant="outline">{releaseEnvironmentScopeLabel(release.environmentScope)}</Badge>
             </div>
             {release.versionNumber && (
               <p className="text-slate-600 mt-1">Version: {release.versionNumber}</p>
@@ -141,6 +148,7 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
             releaseId={releaseId}
             releaseName={release.name || 'Untitled Release'}
             releaseStatus={release.status || 'draft'}
+            environmentScope={release.environmentScope}
             allCustomers={allCustomers}
             collections={collectionOptions}
             existingCustomerIds={existingCustomerIds}
@@ -163,10 +171,10 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
             <div>
               <label className="text-sm font-medium text-slate-500">Total Customers</label>
               <p className="text-slate-900">
-                {hasMatrix ? existingCustomerIds.length : allCustomers.length}
-                {release.status === 'active' && allCustomers.length > existingCustomerIds.length && (
+                {hasMatrix ? existingCustomerIds.length : scopeCompatibleCustomers.length}
+                {release.status === 'active' && scopeCompatibleCustomers.length > existingCustomerIds.length && (
                   <span className="text-slate-400 text-sm ml-1">
-                    ({allCustomers.length - existingCustomerIds.length} not in release)
+                    ({scopeCompatibleCustomers.length - existingCustomerIds.length} not in release)
                   </span>
                 )}
               </p>
@@ -200,7 +208,11 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
 
       {/* Auto-run controls (active releases only; the page must stay open during a run) */}
       {release.status === 'active' && autoRunCustomers.length > 0 && (
-        <AutoRunControls releaseId={releaseId} customers={autoRunCustomers} />
+        <AutoRunControls
+          releaseId={releaseId}
+          customers={autoRunCustomers}
+          environmentScope={release.environmentScope}
+        />
       )}
 
       {/* Steps Management (draft and active releases) */}
@@ -252,6 +264,7 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
               category="deploy"
               releaseId={releaseId}
               collectionOptions={collectionScopeOptions}
+              environmentScope={release.environmentScope}
               readOnly={release.status === 'archived'}
             />
           </div>
@@ -263,6 +276,7 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
               category="verify"
               releaseId={releaseId}
               collectionOptions={collectionScopeOptions}
+              environmentScope={release.environmentScope}
               readOnly={release.status === 'archived'}
             />
           </div>

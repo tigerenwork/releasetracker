@@ -142,7 +142,8 @@ export async function getDeployParams(mapping: JenkinsMapping, service: string) 
 export async function triggerJenkinsBuild(
   mapping: JenkinsMapping,
   service: string,
-  branch: string
+  branch: string,
+  preflight?: { choices: string[] | null }
 ): Promise<{ queueUrl: string; jobPath: string; buildParams: Record<string, string> }> {
   if (!mapping.view && !mapping.job) {
     throw new Error('No Jenkins view or job is mapped to this customer. Configure it on the customer edit page.');
@@ -152,13 +153,23 @@ export async function triggerJenkinsBuild(
   const jobPath = await resolveJobPath(transport, mapping, service);
   const params = await getJobParameters(transport, jobPath);
 
+  const requestedBranch = branch.trim();
+  const branchParam = findParam(params, mapping.branchParam, /branch/i);
+  if (requestedBranch && !branchParam) {
+    throw new Error(`Jenkins job "${service}" does not expose a branch parameter; cannot deploy requested branch "${requestedBranch}".`);
+  }
+  const choices = preflight ? preflight.choices : branchParam?.choices;
+  if (requestedBranch && choices && !choices.includes(requestedBranch)) {
+    const available = choices.slice(0, 12).join(', ');
+    throw new Error(`Branch "${requestedBranch}" is not available for Jenkins job "${service}". Available branches: ${available}${choices.length > 12 ? ', …' : ''}`);
+  }
+
   const buildParams: Record<string, string> = {};
   if (mapping.job) {
     const serviceParam = findParam(params, mapping.serviceParam, /service/i);
     if (serviceParam && service) buildParams[serviceParam.name] = service;
   }
-  const branchParam = findParam(params, mapping.branchParam, /branch/i);
-  if (branchParam && branch) buildParams[branchParam.name] = branch;
+  if (branchParam && requestedBranch) buildParams[branchParam.name] = requestedBranch;
 
   const queueUrl = await triggerBuild(transport, jobPath, buildParams);
   return { queueUrl, jobPath, buildParams };

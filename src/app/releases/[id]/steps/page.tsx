@@ -37,7 +37,7 @@ import {
   CollectionScopeSelect,
   type ScopeCollectionOption,
 } from '@/components/steps/collection-scope-select';
-import type { StepExecutionConfig } from '@/lib/db/schema';
+import type { ReleaseEnvironmentScope, StepExecutionConfig } from '@/lib/db/schema';
 
 interface Step {
   id: number;
@@ -59,7 +59,15 @@ const POD_TARGET_TYPES = ['bash', 'sql', 'script', 'rest', 'configmap'];
 
 // "Automation target" section of the template add/edit dialog: per-type
 // defaults the auto-runner uses when no per-customer override exists.
-function AutomationTargetFields({ type, config }: { type: string; config?: StepExecutionConfig | null }) {
+function AutomationTargetFields({
+  type,
+  config,
+  environmentScope,
+}: {
+  type: string;
+  config?: StepExecutionConfig | null;
+  environmentScope?: ReleaseEnvironmentScope | null;
+}) {
   if (type === 'text' || type === 'checklist') return null;
   const inputCls = 'w-full p-2 border rounded';
 
@@ -90,16 +98,39 @@ function AutomationTargetFields({ type, config }: { type: string; config?: StepE
       )}
 
       {type === 'jenkins' && (
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="text-sm font-medium">Default service</label>
-            <input name="ec_jenkinsService" defaultValue={config?.jenkins?.service ?? ''} placeholder="optional" className={inputCls} />
-            <p className="text-xs text-slate-400 mt-1">Jenkins job name, or the k8s service name when the customer has a service→pod mapping.</p>
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-sm font-medium">Default service</label>
+              <input name="ec_jenkinsService" defaultValue={config?.jenkins?.service ?? ''} placeholder="optional" className={inputCls} />
+              <p className="text-xs text-slate-400 mt-1">Jenkins job name, or the k8s service name when the customer has a service→pod mapping.</p>
+            </div>
+            <div>
+              <label className="text-sm font-medium">Default branch</label>
+              <input name="ec_jenkinsBranch" defaultValue={config?.jenkins?.branch ?? ''} placeholder="optional" className={inputCls} />
+            </div>
           </div>
-          <div>
-            <label className="text-sm font-medium">Default branch</label>
-            <input name="ec_jenkinsBranch" defaultValue={config?.jenkins?.branch ?? ''} placeholder="optional" className={inputCls} />
-          </div>
+          {(!environmentScope || environmentScope === 'test_uat') && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-sm font-medium">Test branch</label>
+                <input name="ec_jenkinsBranchTest" defaultValue={config?.jenkins?.branchByEnvironment?.test ?? ''} placeholder="develop" className={inputCls} />
+              </div>
+              <div>
+                <label className="text-sm font-medium">UAT branch</label>
+                <input name="ec_jenkinsBranchUat" defaultValue={config?.jenkins?.branchByEnvironment?.uat ?? ''} placeholder="release/uat" className={inputCls} />
+              </div>
+            </div>
+          )}
+          {(!environmentScope || environmentScope === 'production') && (
+            <div>
+              <label className="text-sm font-medium">Production branch</label>
+              <input name="ec_jenkinsBranchProduction" defaultValue={config?.jenkins?.branchByEnvironment?.production ?? ''} placeholder="origin/main" className={inputCls} />
+            </div>
+          )}
+          <p className="text-xs text-slate-400">
+            Leave every environment branch blank to use the default branch. When any environment mapping is set, every environment in this release scope is required; missing mappings never fall back to another branch.
+          </p>
         </div>
       )}
 
@@ -155,8 +186,21 @@ function buildExecutionConfig(type: string, formData: FormData): StepExecutionCo
   if (type === 'jenkins') {
     const service = str('ec_jenkinsService');
     const branch = str('ec_jenkinsBranch');
-    if (service || branch) {
-      config.jenkins = { ...(service ? { service } : {}), ...(branch ? { branch } : {}) };
+    const test = str('ec_jenkinsBranchTest');
+    const uat = str('ec_jenkinsBranchUat');
+    const production = str('ec_jenkinsBranchProduction');
+    const branchByEnvironment = {
+      ...(test ? { test } : {}),
+      ...(uat ? { uat } : {}),
+      ...(production ? { production } : {}),
+    };
+    const hasBranchMap = Object.keys(branchByEnvironment).length > 0;
+    if (service || branch || hasBranchMap) {
+      config.jenkins = {
+        ...(service ? { service } : {}),
+        ...(branch ? { branch } : {}),
+        ...(hasBranchMap ? { branchByEnvironment } : {}),
+      };
     }
   }
   if (type === 'script') {
@@ -184,7 +228,7 @@ interface PageProps {
 
 export default function StepsPage({ params }: PageProps) {
   const [releaseId, setReleaseId] = useState<string>('');
-  const [release, setRelease] = useState<{ name: string } | null>(null);
+  const [release, setRelease] = useState<{ name: string; environmentScope?: ReleaseEnvironmentScope | null } | null>(null);
   const [deploySteps, setDeploySteps] = useState<Step[]>([]);
   const [verifySteps, setVerifySteps] = useState<Step[]>([]);
   const [collections, setCollections] = useState<ScopeCollectionOption[]>([]);
@@ -246,6 +290,7 @@ export default function StepsPage({ params }: PageProps) {
             category="deploy" 
             releaseId={parseInt(releaseId)}
             collections={collections}
+            environmentScope={release.environmentScope}
             onUpdate={() => loadData(releaseId)}
           />
         </TabsContent>
@@ -256,6 +301,7 @@ export default function StepsPage({ params }: PageProps) {
             category="verify" 
             releaseId={parseInt(releaseId)}
             collections={collections}
+            environmentScope={release.environmentScope}
             onUpdate={() => loadData(releaseId)}
           />
         </TabsContent>
@@ -269,10 +315,11 @@ interface StepListProps {
   category: 'deploy' | 'verify';
   releaseId: number;
   collections: ScopeCollectionOption[];
+  environmentScope?: ReleaseEnvironmentScope | null;
   onUpdate: () => void;
 }
 
-function StepList({ steps, category, releaseId, collections, onUpdate }: StepListProps) {
+function StepList({ steps, category, releaseId, collections, environmentScope, onUpdate }: StepListProps) {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [localSteps, setLocalSteps] = useState<Step[]>(steps);
   const [isReordering, setIsReordering] = useState(false);
@@ -429,7 +476,7 @@ function StepList({ steps, category, releaseId, collections, onUpdate }: StepLis
                 value={addCollectionIds}
                 onChange={setAddCollectionIds}
               />
-              <AutomationTargetFields type={addType} />
+              <AutomationTargetFields type={addType} environmentScope={environmentScope} />
               <Button type="submit">Add Step</Button>
             </form>
           </DialogContent>
@@ -457,6 +504,7 @@ function StepList({ steps, category, releaseId, collections, onUpdate }: StepLis
                     onDelete={() => handleDeleteStep(step.id)}
                     onUpdate={onUpdate}
                     collections={collections}
+                    environmentScope={environmentScope}
                   />
                 ))}
               </div>
@@ -474,9 +522,10 @@ interface SortableStepItemProps {
   onDelete: () => void;
   onUpdate: () => void;
   collections: ScopeCollectionOption[];
+  environmentScope?: ReleaseEnvironmentScope | null;
 }
 
-function SortableStepItem({ step, index, onDelete, onUpdate, collections }: SortableStepItemProps) {
+function SortableStepItem({ step, index, onDelete, onUpdate, collections, environmentScope }: SortableStepItemProps) {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [editType, setEditType] = useState(step.type);
   const [editContent, setEditContent] = useState(step.content);
@@ -631,7 +680,7 @@ function SortableStepItem({ step, index, onDelete, onUpdate, collections }: Sort
               value={editCollectionIds}
               onChange={setEditCollectionIds}
             />
-            <AutomationTargetFields type={editType} config={step.executionConfig} />
+            <AutomationTargetFields type={editType} config={step.executionConfig} environmentScope={environmentScope} />
             <Button type="submit">Save Changes</Button>
           </form>
         </DialogContent>

@@ -36,6 +36,8 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import type { Release } from '@/lib/db/schema';
+import { CloneReleaseDialog } from '@/components/releases/clone-release-dialog';
+import { releaseEnvironmentScopeLabel } from '@/lib/services/release-environment';
 
 interface ReleaseListProps {
   releases: Release[];
@@ -71,6 +73,7 @@ export function ReleaseList({ releases, showActions = true, customers = [], coll
   const [sortField, setSortField] = useState<SortField>('createdAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const [activateTarget, setActivateTarget] = useState<Release | null>(null);
+  const [cloneTarget, setCloneTarget] = useState<Release | null>(null);
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -146,18 +149,7 @@ export function ReleaseList({ releases, showActions = true, customers = [], coll
     }
   }
 
-  async function handleClone(release: Release) {
-    try {
-      const { cloneRelease } = await import('@/lib/actions/releases');
-      const newName = `${release.name} (Copy)`;
-      await cloneRelease(release.id, newName);
-      window.location.reload();
-    } catch (error) {
-      alert(error instanceof Error ? error.message : 'Failed to clone release');
-    }
-  }
-
-  async function handleDelete(id: number, name: string) {
+  async function handleDelete(id: number) {
     try {
       const { deleteRelease } = await import('@/lib/actions/releases');
       await deleteRelease(id);
@@ -252,9 +244,12 @@ export function ReleaseList({ releases, showActions = true, customers = [], coll
                 )}
               </TableCell>
               <TableCell>
-                <Badge className={getTypeColor(release.type || '')} variant="secondary">
-                  {release.type}
-                </Badge>
+                <div className="flex flex-wrap gap-1">
+                  <Badge className={getTypeColor(release.type || '')} variant="secondary">
+                    {release.type}
+                  </Badge>
+                  <Badge variant="outline">{releaseEnvironmentScopeLabel(release.environmentScope)}</Badge>
+                </div>
               </TableCell>
               <TableCell>
                 <Badge className={getStatusColor(release.status || '')} variant="secondary">
@@ -289,7 +284,7 @@ export function ReleaseList({ releases, showActions = true, customers = [], coll
                           Activate
                         </DropdownMenuItem>
                       )}
-                      <DropdownMenuItem onClick={() => handleClone(release)}>
+                      <DropdownMenuItem onClick={() => setCloneTarget(release)}>
                         <Copy className="w-4 h-4 mr-2" />
                         Clone
                       </DropdownMenuItem>
@@ -331,7 +326,7 @@ export function ReleaseList({ releases, showActions = true, customers = [], coll
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                               <AlertDialogCancel>Cancel</AlertDialogCancel>
-                              <AlertDialogAction onClick={() => handleDelete(release.id, release.name)} className="bg-red-600 hover:bg-red-700">
+                              <AlertDialogAction onClick={() => handleDelete(release.id)} className="bg-red-600 hover:bg-red-700">
                                 Delete
                               </AlertDialogAction>
                             </AlertDialogFooter>
@@ -353,11 +348,13 @@ export function ReleaseList({ releases, showActions = true, customers = [], coll
           releaseName={activateTarget.name || 'Untitled Release'}
           customers={customers}
           collections={collections}
+          environmentScope={activateTarget.environmentScope}
           isOpen={!!activateTarget}
           onClose={() => setActivateTarget(null)}
           onActivate={(customerIds) => handleActivate(activateTarget.id, customerIds)}
         />
       )}
+      <CloneReleaseDialog release={cloneTarget} onClose={() => setCloneTarget(null)} />
     </div>
   );
 }

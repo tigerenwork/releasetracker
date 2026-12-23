@@ -5,24 +5,16 @@ import { Play, Archive, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ActivateReleaseDialog } from './activate-release-dialog';
 import { AddCustomerDialog } from './add-customer-dialog';
-import { activateRelease, addCustomersToRelease } from '@/lib/actions/releases';
-import type { CollectionOption } from '@/components/customers/customer-multi-picker';
+import { activateRelease, addCustomersToRelease, classifyLegacyReleaseEnvironment } from '@/lib/actions/releases';
+import type { CollectionOption, CustomerWithCluster } from '@/components/customers/customer-multi-picker';
+import type { ReleaseEnvironmentScope } from '@/lib/db/schema';
 import { useRouter } from 'next/navigation';
-
-interface CustomerWithCluster {
-  id: number;
-  name: string;
-  namespace: string;
-  cluster: {
-    id: number;
-    name: string;
-  };
-}
 
 interface ReleaseActionsProps {
   releaseId: number;
   releaseName: string;
   releaseStatus: string;
+  environmentScope?: ReleaseEnvironmentScope | null;
   allCustomers: CustomerWithCluster[];
   collections?: CollectionOption[];
   // Customers already in the release (for active releases)
@@ -33,6 +25,7 @@ export function ReleaseActions({
   releaseId, 
   releaseName,
   releaseStatus,
+  environmentScope,
   allCustomers,
   collections,
   existingCustomerIds = []
@@ -42,6 +35,8 @@ export function ReleaseActions({
   const [isAddCustomerDialogOpen, setIsAddCustomerDialogOpen] = useState(false);
   const [isArchiving, setIsArchiving] = useState(false);
   const [isReactivating, setIsReactivating] = useState(false);
+  const [classificationScope, setClassificationScope] = useState<ReleaseEnvironmentScope>('test_uat');
+  const [isClassifying, setIsClassifying] = useState(false);
 
   const handleActivate = async (customerIds: number[]) => {
     await activateRelease(releaseId, customerIds);
@@ -83,6 +78,36 @@ export function ReleaseActions({
     router.refresh();
   };
 
+  const handleClassify = async () => {
+    if (!confirm(`Classify this legacy release as ${classificationScope === 'production' ? 'Production' : 'Test/UAT'} and snapshot every enrolled customer's environment?`)) return;
+    setIsClassifying(true);
+    try {
+      await classifyLegacyReleaseEnvironment(releaseId, classificationScope);
+      router.refresh();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Failed to classify release');
+    } finally {
+      setIsClassifying(false);
+    }
+  };
+
+  const classificationControls = !environmentScope ? (
+    <div className="flex items-center gap-1">
+      <select
+        aria-label="Legacy release environment scope"
+        className="h-8 rounded-md border bg-white px-2 text-sm"
+        value={classificationScope}
+        onChange={(event) => setClassificationScope(event.target.value as ReleaseEnvironmentScope)}
+      >
+        <option value="test_uat">Test/UAT</option>
+        <option value="production">Production</option>
+      </select>
+      <Button variant="outline" size="sm" onClick={handleClassify} disabled={isClassifying}>
+        {isClassifying ? 'Classifying...' : 'Classify Legacy'}
+      </Button>
+    </div>
+  ) : null;
+
   // Calculate available customers (not already in release)
   const availableCustomers = allCustomers.filter(
     c => !existingCustomerIds.includes(c.id)
@@ -91,6 +116,7 @@ export function ReleaseActions({
   if (releaseStatus === 'draft') {
     return (
       <>
+        {classificationControls}
         <Button size="sm" onClick={() => setIsActivateDialogOpen(true)}>
           <Play className="w-4 h-4 mr-2" />
           Activate
@@ -101,6 +127,7 @@ export function ReleaseActions({
           releaseName={releaseName}
           customers={allCustomers}
           collections={collections}
+          environmentScope={environmentScope}
           isOpen={isActivateDialogOpen}
           onClose={() => setIsActivateDialogOpen(false)}
           onActivate={handleActivate}
@@ -112,6 +139,7 @@ export function ReleaseActions({
   if (releaseStatus === 'active') {
     return (
       <>
+        {classificationControls}
         <Button 
           variant="outline" 
           size="sm" 
@@ -137,6 +165,7 @@ export function ReleaseActions({
           releaseName={releaseName}
           availableCustomers={availableCustomers}
           collections={collections}
+          environmentScope={environmentScope}
           isOpen={isAddCustomerDialogOpen}
           onClose={() => setIsAddCustomerDialogOpen(false)}
           onAdd={handleAddCustomers}
@@ -147,15 +176,18 @@ export function ReleaseActions({
 
   if (releaseStatus === 'archived') {
     return (
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={handleReactivate}
-        disabled={isReactivating}
-      >
-        <RotateCcw className="w-4 h-4 mr-2" />
-        {isReactivating ? 'Reactivating...' : 'Reactivate'}
-      </Button>
+      <>
+        {classificationControls}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleReactivate}
+          disabled={isReactivating}
+        >
+          <RotateCcw className="w-4 h-4 mr-2" />
+          {isReactivating ? 'Reactivating...' : 'Reactivate'}
+        </Button>
+      </>
     );
   }
 

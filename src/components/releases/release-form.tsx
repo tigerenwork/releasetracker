@@ -15,7 +15,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { createRelease, updateRelease } from '@/lib/actions/releases';
-import type { Release, ReleaseType } from '@/lib/db/schema';
+import type { Release, ReleaseType, ReleaseEnvironmentScope } from '@/lib/db/schema';
 
 interface ReleaseFormProps {
   release?: Release;
@@ -39,9 +39,11 @@ export function ReleaseForm({ release, isEdit = false }: ReleaseFormProps) {
     setError(null);
 
     try {
+      const environmentScope = formData.get('environmentScope') as string;
       const data = {
         name: formData.get('name') as string,
         type: formData.get('type') as ReleaseType,
+        environmentScope: environmentScope === 'legacy' ? undefined : environmentScope as ReleaseEnvironmentScope,
         versionNumber: formData.get('versionNumber') as string || undefined,
         releaseDate: formData.get('releaseDate') 
           ? new Date(formData.get('releaseDate') as string) 
@@ -107,6 +109,29 @@ export function ReleaseForm({ release, isEdit = false }: ReleaseFormProps) {
                 ))}
               </SelectContent>
             </Select>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="environmentScope">Environment Scope *</Label>
+            <Select
+              name="environmentScope"
+              defaultValue={release ? release.environmentScope ?? 'legacy' : 'test_uat'}
+              required
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="Select environment scope" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="test_uat">Test/UAT</SelectItem>
+                <SelectItem value="production">Production</SelectItem>
+                {release && !release.environmentScope && (
+                  <SelectItem value="legacy" disabled>Legacy (classify from release details)</SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+            <p className="text-sm text-slate-500">
+              Test/UAT releases accept only test and UAT customers. Production releases accept only production customers.
+            </p>
           </div>
 
           {selectedType === 'release' && (

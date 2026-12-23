@@ -39,8 +39,13 @@ import {
   recordJenkinsDeploy,
   updateJenkinsDeployStatus,
 } from '@/lib/actions/jenkins';
-import { triggerJenkinsBuild, pollDeployStatus } from '@/lib/jenkins/browser';
+import { getDeployParams, triggerJenkinsBuild, pollDeployStatus } from '@/lib/jenkins/browser';
 import type { StepType } from '@/lib/db/schema';
+import {
+  resolveJenkinsTarget,
+  type JenkinsBranchSource,
+  type JenkinsResolutionInput,
+} from '@/lib/services/jenkins-target';
 
 export type RunPlan = Awaited<ReturnType<typeof getCustomerRunPlan>>;
 export type RunPlanStep = RunPlan['steps'][number];
@@ -85,6 +90,8 @@ interface ResolvedTarget {
   // jenkins
   jenkinsService?: string;
   jenkinsBranch?: string;
+  jenkinsBranchSource?: JenkinsBranchSource;
+  jenkinsResolution?: JenkinsResolutionInput;
 }
 
 const NEEDS_POD: StepType[] = ['bash', 'sql', 'script', 'rest', 'configmap'];
@@ -105,9 +112,8 @@ function isRunnable(step: RunPlanStep): boolean {
 }
 
 /**
- * Target resolution order:
- *   per-customer step override → template executionConfig → last manual run.
- * Returns null when no usable target exists (the run pauses there).
+ * Resolves customer overrides, template configuration, environment branch rules,
+ * and matching execution history. Returns null when no usable target exists.
  */
 async function resolveTarget(step: RunPlanStep, plan: RunPlan): Promise<ResolvedTarget | null> {
   const overrideKey = String(step.templateId ?? step.id);
@@ -141,6 +147,17 @@ async function resolveTarget(step: RunPlanStep, plan: RunPlan): Promise<Resolved
     podSelector = undefined;
   }
 
+  const servicePodMap = plan.executionConfig?.jenkinsConfig?.servicePodMap;
+  const jenkinsResolution: JenkinsResolutionInput | undefined = step.type === 'jenkins' ? {
+    releaseScope: plan.releaseEnvironmentScope,
+    environment: plan.enrollmentEnvironment,
+    jenkinsConfig: tplConfig?.jenkins,
+    customerOverride: override,
+    lastDeployment: last as { service?: string; branch?: string } | null,
+    servicePodMap,
+  } : undefined;
+  const jenkinsTarget = jenkinsResolution ? resolveJenkinsTarget(jenkinsResolution) : null;
+
   const target: ResolvedTarget = {
     podSelector,
     deployment,
@@ -159,23 +176,11 @@ async function resolveTarget(step: RunPlanStep, plan: RunPlan): Promise<Resolved
       'CRM_DB',
     sqlClient,
     sqlSchema: (last?.schema as string) ?? undefined,
-    jenkinsService:
-      override?.jenkinsService ?? tplConfig?.jenkins?.service ?? (last?.service as string) ?? undefined,
-    jenkinsBranch:
-      override?.jenkinsBranch ?? tplConfig?.jenkins?.branch ?? (last?.branch as string) ?? undefined,
+    jenkinsService: jenkinsTarget?.service,
+    jenkinsBranch: jenkinsTarget?.branch,
+    jenkinsBranchSource: jenkinsTarget?.source,
+    jenkinsResolution,
   };
-
-  // jenkinsConfig.servicePodMap maps Jenkins job name -> k8s app name. Let users
-  // configure the step with the k8s name (e.g. "aldebaran") and reverse-map it
-  // to the Jenkins job ("aptsell-aldebaran-test-deploy"). A value that is
-  // already a mapped job name, or unknown to the map, is passed through as-is.
-  const servicePodMap = plan.executionConfig?.jenkinsConfig?.servicePodMap;
-  if (target.jenkinsService && servicePodMap && !(target.jenkinsService in servicePodMap)) {
-    const jobName = Object.keys(servicePodMap).find(
-      (job) => servicePodMap[job] === target.jenkinsService
-    );
-    if (jobName) target.jenkinsService = jobName;
-  }
 
   if (NEEDS_POD.includes(step.type) && !target.deployment && !target.podSelector && !target.podName) return null;
   if (step.type === 'jenkins' && !target.jenkinsService) return null;
@@ -372,10 +377,22 @@ async function runJenkins(
   const deployStartedAt = Date.now();
   let triggered;
   try {
+    const deployParams = await getDeployParams(mapping, target.jenkinsService!);
+    const resolved = resolveJenkinsTarget({
+      ...target.jenkinsResolution!,
+      explicitService: target.jenkinsService,
+      jenkinsDefaultBranch: deployParams.default,
+      jenkinsBranchChoices: deployParams.choices,
+      servicePodMap: mapping.servicePodMap,
+      allowFirstChoice: false,
+    });
+    target.jenkinsBranch = resolved.branch;
+    target.jenkinsBranchSource = resolved.source;
     triggered = await triggerJenkinsBuild(
       mapping,
       target.jenkinsService!,
-      target.jenkinsBranch ?? ''
+      resolved.branch,
+      { choices: deployParams.choices }
     );
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to trigger Jenkins deploy' };
@@ -385,6 +402,9 @@ async function runJenkins(
     customerStepId: step.id,
     service: target.jenkinsService!,
     branch: target.jenkinsBranch ?? '',
+    environment: plan.enrollmentEnvironment,
+    releaseEnvironmentScope: plan.releaseEnvironmentScope,
+    branchSource: target.jenkinsBranchSource,
     jobPath: triggered.jobPath,
     buildParams: triggered.buildParams,
     queueUrl: triggered.queueUrl,
@@ -570,7 +590,15 @@ export async function runCustomerSteps(
       return { customerId, status: 'paused', executed, pausedStep: step, pauseReason: 'manual-step' };
     }
 
-    const target = await resolveTarget(step, plan);
+    let target: ResolvedTarget | null;
+    try {
+      target = await resolveTarget(step, plan);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to resolve execution target';
+      await markStepFailed(step.id, message.slice(0, 500));
+      hooks.onStepFailed?.(customerId, step, message);
+      return { customerId, status: 'failed', executed, failedStep: step, error: message };
+    }
     if (!target) {
       hooks.onPause?.(customerId, step, 'missing-target');
       return { customerId, status: 'paused', executed, pausedStep: step, pauseReason: 'missing-target' };

@@ -1,10 +1,19 @@
 'use server';
 
 import { db } from '@/lib/db';
-import { customerExecutionConfigs, customerSteps, stepExecutions } from '@/lib/db/schema';
+import {
+  customerExecutionConfigs,
+  customerSteps,
+  releaseCustomers,
+  releases,
+  stepExecutions,
+  type CustomerEnvironment,
+  type ReleaseEnvironmentScope,
+} from '@/lib/db/schema';
 import { and, desc, eq } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import type { DeployStatus } from '@/lib/jenkins/client';
+import type { JenkinsBranchSource } from '@/lib/services/jenkins-target';
 
 type JenkinsMapping = {
   view?: string;
@@ -58,10 +67,38 @@ export async function updateCustomerJenkinsConfig(customerId: number, config: Je
 
 // ==================== Execution records (DB only — Jenkins HTTP is via agent) ====================
 
+export async function getJenkinsStepExecutionContext(customerStepId: number) {
+  const step = await db.query.customerSteps.findFirst({
+    where: eq(customerSteps.id, customerStepId),
+    with: { template: true },
+  });
+  if (!step) throw new Error('Step not found');
+  const [release, enrollment, executionConfig] = await Promise.all([
+    db.query.releases.findFirst({ where: eq(releases.id, step.releaseId) }),
+    db.query.releaseCustomers.findFirst({
+      where: and(eq(releaseCustomers.releaseId, step.releaseId), eq(releaseCustomers.customerId, step.customerId)),
+    }),
+    db.query.customerExecutionConfigs.findFirst({
+      where: eq(customerExecutionConfigs.customerId, step.customerId),
+    }),
+  ]);
+  if (!release) throw new Error('Release not found');
+  return {
+    releaseScope: release.environmentScope,
+    environment: enrollment?.environment ?? null,
+    jenkinsConfig: step.template?.executionConfig?.jenkins,
+    customerOverride: executionConfig?.stepOverrides?.[String(step.templateId ?? step.id)],
+    servicePodMap: executionConfig?.jenkinsConfig?.servicePodMap,
+  };
+}
+
 export async function recordJenkinsDeploy(input: {
   customerStepId: number;
   service: string;
   branch: string;
+  environment?: CustomerEnvironment | null;
+  releaseEnvironmentScope?: ReleaseEnvironmentScope | null;
+  branchSource?: JenkinsBranchSource;
   jobPath: string;
   buildParams: Record<string, string>;
   queueUrl: string;
@@ -81,6 +118,9 @@ export async function recordJenkinsDeploy(input: {
       job: input.jobPath,
       service: input.service,
       branch: input.branch,
+      environment: input.environment ?? null,
+      releaseEnvironmentScope: input.releaseEnvironmentScope ?? null,
+      branchSource: input.branchSource ?? null,
       params: input.buildParams,
     },
     restResult: { queueUrl: input.queueUrl },

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -32,18 +33,22 @@ import {
   type RunHooks,
   type RunPlan,
 } from '@/lib/services/auto-runner';
+import type { CustomerEnvironment, ReleaseEnvironmentScope } from '@/lib/db/schema';
+import { customerEnvironmentLabel } from '@/lib/services/release-environment';
 
 interface AutoRunCustomer {
   id: number;
   name: string;
   namespace?: string | null;
   clusterName?: string | null;
+  environment?: CustomerEnvironment | null;
   eligibleStepCount?: number;
 }
 
 interface AutoRunControlsProps {
   releaseId: number;
   customers: AutoRunCustomer[];
+  environmentScope?: ReleaseEnvironmentScope | null;
 }
 
 type PanelStatus = 'queued' | 'running' | 'done' | 'failed' | 'paused' | 'cancelled';
@@ -79,12 +84,13 @@ const panelStatusIcons: Record<PanelStatus, React.ReactNode> = {
   cancelled: <MinusCircle className="w-4 h-4 text-slate-400" />,
 };
 
-export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) {
+export function AutoRunControls({ releaseId, customers, environmentScope }: AutoRunControlsProps) {
   const router = useRouter();
   const [running, setRunning] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [concurrency, setConcurrency] = useState(2);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [runMode, setRunMode] = useState<'custom' | 'test' | 'uat' | 'staged'>('custom');
   const [statuses, setStatuses] = useState<Record<number, CustomerRunState>>({});
   const controlRef = useRef<RunControl>({ cancelled: false });
   const lastRefreshRef = useRef(0);
@@ -95,7 +101,12 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
     if (Number.isFinite(saved) && saved >= 1) setConcurrency(Math.min(saved, 10));
   }, []);
 
-  const selectableCustomers = customers.filter((c) => (c.eligibleStepCount ?? 1) > 0);
+  const visibleCustomers = customers.filter((customer) => {
+    if (environmentScope !== 'test_uat') return true;
+    if (runMode === 'test' || runMode === 'uat') return customer.environment === runMode;
+    return customer.environment === 'test' || customer.environment === 'uat';
+  });
+  const selectableCustomers = visibleCustomers.filter((c) => (c.eligibleStepCount ?? 1) > 0);
 
   // Default selection = customers with eligible steps, re-applied each time the dialog opens
   useEffect(() => {
@@ -150,14 +161,9 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
     },
   });
 
-  const startRun = async (customerIds: number[]) => {
-    if (running || customerIds.length === 0) return;
-    const control: RunControl = { cancelled: false };
-    controlRef.current = control;
-    setRunning(true);
-    localStorage.setItem(CONCURRENCY_KEY, String(concurrency));
-
+  const loadPlans = async (customerIds: number[]) => {
     const plans: RunPlan[] = [];
+    let failed = false;
     for (const id of customerIds) {
       try {
         const plan = await getCustomerRunPlan(releaseId, id);
@@ -168,6 +174,7 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
         plans.push(plan);
         patchState(id, { status: 'queued', executed: 0, total: runnableCount(plan), error: undefined, pauseReason: undefined });
       } catch (err) {
+        failed = true;
         patchState(id, {
           status: 'failed',
           executed: 0,
@@ -176,9 +183,47 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
         });
       }
     }
+    return { plans, failed };
+  };
+
+  const startRun = async (customerIds: number[]) => {
+    if (running || customerIds.length === 0) return;
+    const control: RunControl = { cancelled: false };
+    controlRef.current = control;
+    setRunning(true);
+    localStorage.setItem(CONCURRENCY_KEY, String(concurrency));
 
     try {
+      const { plans } = await loadPlans(customerIds);
       await runCustomerPool(plans, { concurrency, hooks: makeHooks(), control });
+    } finally {
+      setRunning(false);
+      router.refresh();
+    }
+  };
+
+  const startStagedRun = async (customerIds: number[]) => {
+    if (running || customerIds.length === 0) return;
+    const control: RunControl = { cancelled: false };
+    controlRef.current = control;
+    setRunning(true);
+    localStorage.setItem(CONCURRENCY_KEY, String(concurrency));
+    const selectedCustomers = customers.filter((customer) => customerIds.includes(customer.id));
+    const testIds = selectedCustomers.filter((customer) => customer.environment === 'test').map((customer) => customer.id);
+    const uatIds = selectedCustomers.filter((customer) => customer.environment === 'uat').map((customer) => customer.id);
+
+    try {
+      const testRun = await loadPlans(testIds);
+      const testResults = await runCustomerPool(testRun.plans, { concurrency, hooks: makeHooks(), control });
+      const testBlocked = testRun.failed || testResults.some((result) => result.status !== 'done');
+      if (control.cancelled || uatIds.length === 0) return;
+      const message = testBlocked
+        ? 'The Test wave has failed, paused, or cancelled customers. Start the UAT wave anyway?'
+        : 'The Test wave completed. Start the UAT wave now?';
+      if (!confirm(message) || control.cancelled) return;
+
+      const uatRun = await loadPlans(uatIds);
+      await runCustomerPool(uatRun.plans, { concurrency, hooks: makeHooks(), control });
     } finally {
       setRunning(false);
       router.refresh();
@@ -216,6 +261,7 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
     });
   };
 
+  const selectedVisibleIds = selectableCustomers.filter((customer) => selected.has(customer.id)).map((customer) => customer.id);
   const allSelected = selectableCustomers.length > 0 && selectableCustomers.every((c) => selected.has(c.id));
   const someSelected = selectableCustomers.some((c) => selected.has(c.id));
 
@@ -276,6 +322,24 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
                   <DialogTitle>Auto-run release steps</DialogTitle>
                 </DialogHeader>
                 <div className="space-y-4 mt-2">
+                  {environmentScope === 'test_uat' && (
+                    <div className="flex items-center gap-3">
+                      <label htmlFor="auto-run-mode" className="text-sm font-medium flex-1">
+                        Environment run mode
+                      </label>
+                      <select
+                        id="auto-run-mode"
+                        className="h-9 rounded-md border bg-white px-2 text-sm"
+                        value={runMode}
+                        onChange={(event) => setRunMode(event.target.value as typeof runMode)}
+                      >
+                        <option value="custom">Selected customers</option>
+                        <option value="test">Test only</option>
+                        <option value="uat">UAT only</option>
+                        <option value="staged">Test → UAT (staged)</option>
+                      </select>
+                    </div>
+                  )}
                   <div className="flex items-center gap-3">
                     <label htmlFor="auto-run-concurrency" className="text-sm font-medium flex-1">
                       Customers in parallel
@@ -303,7 +367,7 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
                       htmlFor="auto-run-select-all"
                       className="flex-1 text-sm font-medium cursor-pointer"
                     >
-                      Select all ({selected.size}/{customers.length})
+                      Select all ({selectedVisibleIds.length}/{visibleCustomers.length})
                     </label>
                     <Button
                       variant="ghost"
@@ -315,7 +379,7 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
                     </Button>
                   </div>
                   <div className="space-y-2 max-h-72 overflow-auto">
-                    {customers.map((c) => (
+                    {visibleCustomers.map((c) => (
                       <div key={c.id} className="flex items-center gap-2">
                         <Checkbox
                           id={`auto-run-customer-${c.id}`}
@@ -325,6 +389,11 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
                         />
                         <label htmlFor={`auto-run-customer-${c.id}`} className="flex-1 text-sm cursor-pointer">
                           {c.name}
+                          {c.environment && (
+                            <Badge variant="outline" className="ml-2 text-[10px] px-1.5 py-0">
+                              {customerEnvironmentLabel(c.environment)}
+                            </Badge>
+                          )}
                           {(c.namespace || c.clusterName) && (
                             <span className="text-slate-400 ml-1">
                               {[c.clusterName, c.namespace].filter(Boolean).join(' / ')}
@@ -355,14 +424,18 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
                       Cancel
                     </Button>
                     <Button
-                      disabled={selected.size === 0}
+                      disabled={selectedVisibleIds.length === 0}
                       onClick={() => {
                         setDialogOpen(false);
-                        startRun(customers.filter((c) => selected.has(c.id)).map((c) => c.id));
+                        if (runMode === 'staged') {
+                          startStagedRun(selectedVisibleIds);
+                        } else {
+                          startRun(selectedVisibleIds);
+                        }
                       }}
                     >
                       <Play className="w-4 h-4 mr-1" />
-                      Run selected ({selected.size})
+                      {runMode === 'staged' ? 'Run Test → UAT' : runMode === 'test' ? 'Run Test' : runMode === 'uat' ? 'Run UAT' : 'Run selected'} ({selectedVisibleIds.length})
                     </Button>
                   </div>
                 </div>

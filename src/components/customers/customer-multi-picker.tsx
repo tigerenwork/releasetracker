@@ -5,11 +5,15 @@ import { Search, Users, Layers } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import type { CustomerEnvironmentState, ReleaseEnvironmentScope } from '@/lib/db/schema';
+import { customerEnvironmentLabel, isEnvironmentAllowed } from '@/lib/services/release-environment';
 
 export interface CustomerWithCluster {
   id: number;
   name: string;
   namespace: string;
+  environment: CustomerEnvironmentState;
   cluster: {
     id: number;
     name: string;
@@ -29,6 +33,7 @@ interface CustomerMultiPickerProps {
   // When provided, a row of collection chips is shown above the search box;
   // clicking a chip replaces the selection with the collection's members.
   collections?: CollectionOption[];
+  environmentScope?: ReleaseEnvironmentScope | null;
 }
 
 // Shared customer picker: search + cluster-grouped checkboxes, with an
@@ -39,8 +44,12 @@ export function CustomerMultiPicker({
   selectedIds,
   onChange,
   collections,
+  environmentScope,
 }: CustomerMultiPickerProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const isSelectable = (customer: CustomerWithCluster) =>
+    !environmentScope || isEnvironmentAllowed(environmentScope, customer.environment);
+  const selectableCustomers = customers.filter(isSelectable);
   const [activeCollectionId, setActiveCollectionId] = useState<number | null>(null);
 
   const groupedByCluster = useMemo(() => {
@@ -68,6 +77,8 @@ export function CustomerMultiPicker({
   };
 
   const toggleCustomer = (customerId: number) => {
+    const customer = customers.find((item) => item.id === customerId);
+    if (!customer || !isSelectable(customer)) return;
     const newSelected = new Set(selectedIds);
     if (newSelected.has(customerId)) {
       newSelected.delete(customerId);
@@ -78,7 +89,8 @@ export function CustomerMultiPicker({
   };
 
   const toggleCluster = (clusterCustomers: CustomerWithCluster[]) => {
-    const clusterIds = clusterCustomers.map(c => c.id);
+    const clusterIds = clusterCustomers.filter(isSelectable).map(c => c.id);
+    if (clusterIds.length === 0) return;
     const allSelected = clusterIds.every(id => selectedIds.has(id));
 
     const newSelected = new Set(selectedIds);
@@ -91,7 +103,7 @@ export function CustomerMultiPicker({
   };
 
   const applyCollection = (collection: CollectionOption) => {
-    const available = new Set(customers.map(c => c.id));
+    const available = new Set(selectableCustomers.map(c => c.id));
     const memberIds = collection.customerIds.filter(id => available.has(id));
     setActiveCollectionId(collection.id);
     onChange(new Set(memberIds));
@@ -107,8 +119,8 @@ export function CustomerMultiPicker({
           <span>Selected {selectedIds.size} of {customers.length} customers</span>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => changeManually(new Set(customers.map(c => c.id)))}>
-            Select All
+          <Button variant="outline" size="sm" onClick={() => changeManually(new Set(selectableCustomers.map(c => c.id)))}>
+            Select All Compatible ({selectableCustomers.length})
           </Button>
           <Button variant="outline" size="sm" onClick={() => changeManually(new Set())}>
             Deselect All
@@ -122,7 +134,7 @@ export function CustomerMultiPicker({
           {visibleCollections.map((collection) => {
             const isActive = collection.id === activeCollectionId;
             const memberCount = collection.customerIds.filter(id =>
-              customers.some(c => c.id === id)
+              selectableCustomers.some(c => c.id === id)
             ).length;
             return (
               <Button
@@ -155,14 +167,16 @@ export function CustomerMultiPicker({
             <p className="text-slate-500 text-center py-4">No customers found</p>
           ) : (
             Object.entries(groupedByCluster).map(([clusterName, clusterCustomers]) => {
-              const allSelected = clusterCustomers.every(c => selectedIds.has(c.id));
-              const someSelected = clusterCustomers.some(c => selectedIds.has(c.id)) && !allSelected;
+              const compatible = clusterCustomers.filter(isSelectable);
+              const allSelected = compatible.length > 0 && compatible.every(c => selectedIds.has(c.id));
+              const someSelected = compatible.some(c => selectedIds.has(c.id)) && !allSelected;
 
               return (
                 <div key={clusterName}>
                   <div className="flex items-center gap-2 mb-2 pb-2 border-b">
                     <Checkbox
                       checked={allSelected}
+                      disabled={compatible.length === 0}
                       data-state={someSelected ? 'indeterminate' : allSelected ? 'checked' : 'unchecked'}
                       onCheckedChange={() => toggleCluster(clusterCustomers)}
                     />
@@ -175,13 +189,20 @@ export function CustomerMultiPicker({
                       <div key={customer.id} className="flex items-center gap-3">
                         <Checkbox
                           checked={selectedIds.has(customer.id)}
+                          disabled={!isSelectable(customer)}
                           onCheckedChange={() => toggleCustomer(customer.id)}
                         />
                         <div className="flex-1">
                           <span className="font-medium text-sm">{customer.name}</span>
+                          <Badge variant="secondary" className="ml-2 text-[10px] px-1.5 py-0">
+                            {customerEnvironmentLabel(customer.environment)}
+                          </Badge>
                           <span className="text-slate-500 text-sm ml-2">
                             namespace: {customer.namespace}
                           </span>
+                          {!isSelectable(customer) && (
+                            <span className="block text-xs text-amber-600">Not allowed in this release scope</span>
+                          )}
                         </div>
                       </div>
                     ))}

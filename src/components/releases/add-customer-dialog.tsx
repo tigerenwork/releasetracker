@@ -9,12 +9,14 @@ import {
   type CustomerWithCluster,
   type CollectionOption,
 } from '@/components/customers/customer-multi-picker';
+import type { ReleaseEnvironmentScope } from '@/lib/db/schema';
 
 interface AddCustomerDialogProps {
   releaseId: number;
   releaseName: string;
   availableCustomers: CustomerWithCluster[];
   collections?: CollectionOption[];
+  environmentScope?: ReleaseEnvironmentScope | null;
   isOpen: boolean;
   onClose: () => void;
   onAdd: (customerIds: number[]) => Promise<void>;
@@ -24,17 +26,20 @@ export function AddCustomerDialog({
   releaseName,
   availableCustomers,
   collections,
+  environmentScope,
   isOpen,
   onClose,
   onAdd
 }: AddCustomerDialogProps) {
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   // Clear selection when dialog opens
   useMemo(() => {
     if (isOpen) {
       setSelectedIds(new Set());
+      setError(null);
     }
   }, [isOpen]);
 
@@ -46,7 +51,7 @@ export function AddCustomerDialog({
       await onAdd(Array.from(selectedIds));
       onClose();
     } catch (error) {
-      console.error('Failed to add customers:', error);
+      setError(error instanceof Error ? error.message : 'Failed to add customers');
     } finally {
       setIsLoading(false);
     }
@@ -85,7 +90,9 @@ export function AddCustomerDialog({
           selectedIds={selectedIds}
           onChange={setSelectedIds}
           collections={collections}
+          environmentScope={environmentScope}
         />
+        {error && <p className="text-sm text-red-600">{error}</p>}
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={isLoading}>

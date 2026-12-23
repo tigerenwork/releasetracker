@@ -23,6 +23,7 @@ export const customers = sqliteTable('customers', {
   clusterId: integer('cluster_id').notNull().references(() => clusters.id, { onDelete: 'restrict' }),
   namespace: text('namespace').notNull(),
   name: text('name').notNull(),
+  environment: text('environment', { enum: ['test', 'uat', 'production', 'unassigned'] }).notNull().default('unassigned'),
   description: text('description'),
   websiteUrl: text('website_url'),
   isActive: integer('is_active', { mode: 'boolean' }).default(true),
@@ -32,6 +33,7 @@ export const customers = sqliteTable('customers', {
 }, (table) => ({
   uniqueNamespacePerCluster: uniqueIndex('unique_namespace_per_cluster')
     .on(table.clusterId, table.namespace),
+  environmentIdx: index('idx_customers_environment').on(table.environment),
 }));
 
 export const customersRelations = relations(customers, ({ one, many }) => ({
@@ -46,6 +48,7 @@ export const releases = sqliteTable('releases', {
   name: text('name').notNull(),
   type: text('type', { enum: ['onboarding', 'release', 'hotfix'] }).notNull(),
   status: text('status', { enum: ['draft', 'active', 'archived'] }).default('draft'),
+  environmentScope: text('environment_scope', { enum: ['test_uat', 'production'] }),
   versionNumber: text('version_number'),
   releaseDate: integer('release_date', { mode: 'timestamp' }),
   description: text('description'),
@@ -301,9 +304,12 @@ export const configMapEditHistory = sqliteTable('config_map_edit_history', {
 export const releaseCustomers = sqliteTable('release_customers', {
   releaseId: integer('release_id').notNull().references(() => releases.id, { onDelete: 'cascade' }),
   customerId: integer('customer_id').notNull().references(() => customers.id, { onDelete: 'cascade' }),
+  environment: text('environment', { enum: ['test', 'uat', 'production'] }),
   enrolledAt: integer('enrolled_at', { mode: 'timestamp' }).$defaultFn(() => new Date()),
 }, (table) => ({
   pk: primaryKey({ columns: [table.releaseId, table.customerId] }),
+  environmentIdx: index('idx_release_customers_release_environment')
+    .on(table.releaseId, table.environment),
 }));
 
 export const releaseCustomersRelations = relations(releaseCustomers, ({ one }) => ({
@@ -401,6 +407,9 @@ export type StepCategory = 'deploy' | 'verify';
 export type StepType = 'bash' | 'sql' | 'rest' | 'script' | 'text' | 'jenkins' | 'configmap' | 'checklist';
 export type ReleaseType = 'onboarding' | 'release' | 'hotfix';
 export type ReleaseStatus = 'draft' | 'active' | 'archived';
+export type CustomerEnvironment = 'test' | 'uat' | 'production';
+export type CustomerEnvironmentState = CustomerEnvironment | 'unassigned';
+export type ReleaseEnvironmentScope = 'test_uat' | 'production';
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'reverted';
 export type ExecutionStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
 export type ExecutionType = 'sql' | 'rest' | 'script' | 'jenkins';
@@ -420,6 +429,7 @@ export interface StepExecutionConfig {
   jenkins?: {
     service?: string;
     branch?: string;
+    branchByEnvironment?: Partial<Record<CustomerEnvironment, string>>;
   };
   /** script interpreter (default 'sh') */
   script?: {

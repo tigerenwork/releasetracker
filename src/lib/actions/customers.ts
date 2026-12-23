@@ -1,14 +1,16 @@
 'use server';
 
 import { db } from '@/lib/db';
-import { customers, clusters, customerExecutionConfigs, type StepTargetOverride } from '@/lib/db/schema';
+import { customers, clusters, customerExecutionConfigs, type StepTargetOverride, type CustomerEnvironment } from '@/lib/db/schema';
 import { eq, and } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
+import { isCustomerEnvironment } from '@/lib/services/release-environment';
 
 export type CustomerInput = {
   clusterId: number;
   namespace: string;
   name: string;
+  environment: CustomerEnvironment;
   description?: string;
   websiteUrl?: string;
 };
@@ -21,6 +23,7 @@ function normalizeWebsiteUrl(url?: string) {
 }
 
 export async function createCustomer(data: CustomerInput) {
+  if (!isCustomerEnvironment(data.environment)) throw new Error('Select a valid customer environment.');
   const [customer] = await db.insert(customers).values({
     ...data,
     websiteUrl: normalizeWebsiteUrl(data.websiteUrl) ?? null,
@@ -32,6 +35,9 @@ export async function createCustomer(data: CustomerInput) {
 }
 
 export async function updateCustomer(id: number, data: Partial<CustomerInput>) {
+  if (data.environment !== undefined && !isCustomerEnvironment(data.environment)) {
+    throw new Error('Select a valid customer environment.');
+  }
   const { websiteUrl, ...rest } = data;
   const set: Record<string, any> = { ...rest, updatedAt: new Date() };
   // The form always sends the field, so undefined means "cleared"

@@ -16,7 +16,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { getLastScriptExecution } from '@/lib/actions/step-executions';
 import { getLastDeploy } from '@/lib/actions/jenkins';
-import { saveStepTargetOverride } from '@/lib/actions/customers';
+import { getCustomerExecutionConfig, saveStepTargetOverride } from '@/lib/actions/customers';
 import { appFromPodName } from '@/lib/grafana';
 import type { StepTargetOverride } from '@/lib/db/schema';
 import {
@@ -74,15 +74,20 @@ function SaveDefaultTargetButton({
   step: { id: number; customerId: number; templateId: number | null; type: string };
 }) {
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'empty' | 'error'>('idle');
+  const [pinState, setPinState] = useState<'idle' | 'saving' | 'saved' | 'empty' | 'error'>('idle');
 
   const handleSave = async () => {
     setState('saving');
     try {
       const override: StepTargetOverride = {};
       if (step.type === 'jenkins') {
-        const last = await getLastDeploy(step.id);
+        const [last, config] = await Promise.all([
+          getLastDeploy(step.id),
+          getCustomerExecutionConfig(step.customerId),
+        ]);
         if (last?.service) override.jenkinsService = last.service;
-        if (last?.branch) override.jenkinsBranch = last.branch;
+        const existing = config?.stepOverrides?.[String(step.templateId ?? step.id)];
+        if (existing?.jenkinsBranch) override.jenkinsBranch = existing.jenkinsBranch;
       } else {
         const last = await getLastScriptExecution(step.id, step.type === 'sql' ? 'sql' : 'script');
         const req = (last?.request ?? {}) as {
@@ -111,15 +116,60 @@ function SaveDefaultTargetButton({
     setTimeout(() => setState('idle'), 4000);
   };
 
+  const updateBranchPin = async (pin: boolean) => {
+    setPinState('saving');
+    try {
+      const key = String(step.templateId ?? step.id);
+      const [config, last] = await Promise.all([
+        getCustomerExecutionConfig(step.customerId),
+        pin ? getLastDeploy(step.id) : Promise.resolve(null),
+      ]);
+      const existing = config?.stepOverrides?.[key] ?? {};
+      if (pin && (!last?.service || !last.branch)) {
+        setPinState('empty');
+      } else {
+        const override: StepTargetOverride = { ...existing };
+        if (pin) {
+          override.jenkinsService = last!.service!;
+          override.jenkinsBranch = last!.branch!;
+        } else {
+          delete override.jenkinsBranch;
+        }
+        await saveStepTargetOverride(
+          step.customerId,
+          key,
+          Object.keys(override).length > 0 ? override : null
+        );
+        setPinState('saved');
+      }
+    } catch {
+      setPinState('error');
+    }
+    setTimeout(() => setPinState('idle'), 4000);
+  };
+
   return (
     <div className="flex items-center gap-2 flex-wrap">
       <Button variant="outline" size="sm" onClick={handleSave} disabled={state === 'saving'}>
         <Save className="w-3.5 h-3.5 mr-1" />
         Save as default target
       </Button>
+      {step.type === 'jenkins' && (
+        <>
+          <Button variant="outline" size="sm" onClick={() => updateBranchPin(true)} disabled={pinState === 'saving'}>
+            Pin last branch for this customer
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => updateBranchPin(false)} disabled={pinState === 'saving'}>
+            Remove branch pin
+          </Button>
+        </>
+      )}
       {state === 'saved' && <span className="text-sm text-green-600">Saved — auto-run will use this target.</span>}
       {state === 'empty' && <span className="text-sm text-slate-500">Nothing to save — run the step once first.</span>}
       {state === 'error' && <span className="text-sm text-red-600">Failed to save the default target.</span>}
+      {pinState === 'saved' && <span className="text-sm text-green-600">Branch pin updated.</span>}
+      {pinState === 'empty' && <span className="text-sm text-slate-500">Run Jenkins with a service and branch before pinning.</span>}
+      {pinState === 'error' && <span className="text-sm text-red-600">Failed to update the branch pin.</span>}
     </div>
   );
 }

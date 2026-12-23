@@ -14,12 +14,17 @@ import {
   CUSTOMER_STEPS_PATCHED_EVENT,
   StartOverCustomerButton,
 } from '@/components/releases/start-over-customer-button';
+import type { CustomerEnvironment, ReleaseEnvironmentScope } from '@/lib/db/schema';
+import { customerEnvironmentLabel } from '@/lib/services/release-environment';
+import { jenkinsBranchSourceLabel } from '@/lib/services/jenkins-target';
+import { updateReleaseCustomerEnvironment } from '@/lib/actions/releases';
 
 interface ReleaseMatrixClientProps {
   stepsByCluster: any;
   category: 'deploy' | 'verify';
   releaseId: number;
   collectionOptions?: ScopeCollectionOption[];
+  environmentScope?: ReleaseEnvironmentScope | null;
   // Archived releases render the matrix for viewing status/results only
   readOnly?: boolean;
 }
@@ -39,11 +44,19 @@ const statusIcons = {
   reverted: <RotateCcw className="w-5 h-5 text-red-500" />,
 };
 
-export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, collectionOptions = [], readOnly = false }: ReleaseMatrixClientProps) {
+export function ReleaseMatrixClient({
+  stepsByCluster,
+  category,
+  releaseId,
+  collectionOptions = [],
+  environmentScope,
+  readOnly = false,
+}: ReleaseMatrixClientProps) {
   const router = useRouter();
   const [selectedStep, setSelectedStep] = useState<any>(null);
   const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
+  const [environmentFilter, setEnvironmentFilter] = useState<CustomerEnvironment | 'all'>('all');
   // Local copy of the steps data so actions update the matrix immediately; a
   // soft router.refresh() then reconciles with the server without unmounting
   // (which is what keeps the horizontal scroll position and the panel open)
@@ -195,6 +208,16 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, colle
     router.refresh();
   };
 
+  const changeEnrollmentEnvironment = async (customerId: number, environment: CustomerEnvironment) => {
+    if (!confirm(`Change this release enrollment snapshot to ${customerEnvironmentLabel(environment)}? Existing step status and execution history will be preserved.`)) return;
+    try {
+      await updateReleaseCustomerEnvironment(releaseId, customerId, environment);
+      router.refresh();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Failed to update enrollment environment');
+    }
+  };
+
   if (clusters.length === 0) {
     return (
       <Card>
@@ -207,9 +230,29 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, colle
 
   return (
     <>
+      {environmentScope && (
+        <div className="flex items-center gap-2 text-sm">
+          <span className="text-slate-500">Environment:</span>
+          {(environmentScope === 'test_uat'
+            ? (['all', 'test', 'uat'] as const)
+            : (['all', 'production'] as const)
+          ).map((environment) => (
+            <Button
+              key={environment}
+              variant={environmentFilter === environment ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setEnvironmentFilter(environment)}
+            >
+              {environment === 'all' ? 'All' : customerEnvironmentLabel(environment)}
+            </Button>
+          ))}
+        </div>
+      )}
       <div className="space-y-6">
         {clusters.map((clusterData: any) => {
-          const customers = Object.values(clusterData.customers).sort((a: any, b: any) =>
+          const customers = Object.values(clusterData.customers)
+            .filter((customer: any) => environmentFilter === 'all' || customer.enrollmentEnvironment === environmentFilter)
+            .sort((a: any, b: any) =>
             (a.customer.namespace || a.customer.name).localeCompare(b.customer.namespace || b.customer.name)
           );
           
@@ -250,6 +293,33 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, colle
                           <th key={customer.customer.id} className="text-center py-2 px-3 font-medium text-slate-500 min-w-[140px] sticky top-0 z-20 bg-white">
                             <div>{customer.customer.name}</div>
                             <div className="text-xs text-slate-400 font-normal">{customer.customer.namespace}</div>
+                            {customer.enrollmentEnvironment && (
+                              <div className="mt-1 flex items-center justify-center gap-1">
+                                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                                  {customerEnvironmentLabel(customer.enrollmentEnvironment)} snapshot
+                                </Badge>
+                                {!readOnly && environmentScope === 'test_uat' && (
+                                  <select
+                                    aria-label={`Enrollment environment for ${customer.customer.name}`}
+                                    className="h-5 rounded border bg-white text-[10px] font-normal"
+                                    value={customer.enrollmentEnvironment}
+                                    onClick={(event) => event.stopPropagation()}
+                                    onChange={(event) => changeEnrollmentEnvironment(
+                                      customer.customer.id,
+                                      event.target.value as CustomerEnvironment
+                                    )}
+                                  >
+                                    <option value="test">test</option>
+                                    <option value="uat">uat</option>
+                                  </select>
+                                )}
+                              </div>
+                            )}
+                            {customer.enrollmentEnvironment && customer.customer.environment !== customer.enrollmentEnvironment && (
+                              <div className="text-[10px] text-amber-600 font-normal" title="The customer record changed after enrollment; this release continues to use its snapshot.">
+                                Current: {customerEnvironmentLabel(customer.customer.environment)}
+                              </div>
+                            )}
                             {category === 'verify' && (() => {
                               const { done, total } = getDeployStatus(customer.steps);
                               const isFullyDeployed = total > 0 && done === total;
@@ -378,15 +448,27 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, colle
                                     ? `Not eligible: customer is not in ${scopeNames || 'the selected collections'}`
                                     : (hasNotes ? customerStep.notes : (isStepOverridden ? 'Content overridden from template' : undefined))}
                                 >
-                                  <span className="relative inline-flex hover:scale-110 transition-transform">
-                                    {isEligible
-                                      ? statusIcons[customerStep.status as keyof typeof statusIcons]
-                                      : <MinusCircle className="w-5 h-5 text-slate-400" />}
-                                    {hasNotes && (
-                                      <span className="absolute -top-1 -right-1 w-2 h-2 bg-orange-400 rounded-full" />
-                                    )}
-                                    {isStepOverridden && (
-                                      <span className="absolute -bottom-1 -right-1 w-2 h-2 bg-amber-500 rounded-full" />
+                                  <span className="inline-flex flex-col items-center gap-1">
+                                    <span className="relative inline-flex hover:scale-110 transition-transform">
+                                      {isEligible
+                                        ? statusIcons[customerStep.status as keyof typeof statusIcons]
+                                        : <MinusCircle className="w-5 h-5 text-slate-400" />}
+                                      {hasNotes && (
+                                        <span className="absolute -top-1 -right-1 w-2 h-2 bg-orange-400 rounded-full" />
+                                      )}
+                                      {isStepOverridden && (
+                                        <span className="absolute -bottom-1 -right-1 w-2 h-2 bg-amber-500 rounded-full" />
+                                      )}
+                                    </span>
+                                    {isEligible && customerStep.jenkinsPreview && (
+                                      <span
+                                        className={`max-w-[130px] truncate text-[10px] font-normal ${customerStep.jenkinsPreview.error ? 'text-red-600' : 'text-slate-400'}`}
+                                        title={customerStep.jenkinsPreview.error ?? `${customerStep.jenkinsPreview.branch || 'Jenkins default'} · ${jenkinsBranchSourceLabel(customerStep.jenkinsPreview.source)}`}
+                                      >
+                                        {customerStep.jenkinsPreview.error
+                                          ? 'Branch configuration error'
+                                          : `${customerStep.jenkinsPreview.branch || 'Jenkins default'} · ${jenkinsBranchSourceLabel(customerStep.jenkinsPreview.source)}`}
+                                      </span>
                                     )}
                                   </span>
                                 </button>

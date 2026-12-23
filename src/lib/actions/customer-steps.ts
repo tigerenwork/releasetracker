@@ -6,17 +6,21 @@ import {
   customers,
   customerExecutionConfigs,
   releaseCustomers,
+  releases,
   stepTemplates,
+  stepExecutions,
   type StepCategory, 
   type StepType 
 } from '@/lib/db/schema';
-import { eq, and, asc, inArray } from 'drizzle-orm';
+import { eq, and, asc, desc, inArray } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { instantiateTemplatesForCustomers } from '@/lib/actions/releases';
 import {
   replaceTemplateCollectionAssociations,
   validateCollectionIds,
 } from '@/lib/services/step-eligibility';
+import { isEnvironmentAllowed } from '@/lib/services/release-environment';
+import { resolveJenkinsTarget } from '@/lib/services/jenkins-target';
 
 const templateScopeRelation = {
   with: { collectionScopes: { with: { collection: true } } },
@@ -33,6 +37,19 @@ async function getStepOrThrow(stepId: number) {
 async function assertEligibleForNewAction(stepId: number) {
   const step = await getStepOrThrow(stepId);
   if (!step.isEligible) throw new Error('This step is not eligible for the customer in the selected collections.');
+  const release = await db.query.releases.findFirst({ where: eq(releases.id, step.releaseId) });
+  if (!release) throw new Error('Release not found');
+  if (release.environmentScope) {
+    const enrollment = await db.query.releaseCustomers.findFirst({
+      where: and(
+        eq(releaseCustomers.releaseId, step.releaseId),
+        eq(releaseCustomers.customerId, step.customerId)
+      ),
+    });
+    if (!enrollment || !isEnvironmentAllowed(release.environmentScope, enrollment.environment)) {
+      throw new Error('This customer environment is not valid for the release environment scope.');
+    }
+  }
   return step;
 }
 
@@ -355,21 +372,61 @@ export async function getStepWithDetails(stepId: number) {
 }
 
 export async function getReleaseStepsGroupedByCluster(releaseId: number) {
-  const steps = await db.query.customerSteps.findMany({
-    where: eq(customerSteps.releaseId, releaseId),
-    with: {
-      customer: {
-        with: { cluster: true },
+  const [steps, release, enrollments, executionConfigs, jenkinsExecutions] = await Promise.all([
+    db.query.customerSteps.findMany({
+      where: eq(customerSteps.releaseId, releaseId),
+      with: {
+        customer: {
+          with: { cluster: true },
+        },
+        template: templateScopeRelation,
       },
-      template: templateScopeRelation,
-    },
-    orderBy: [customerSteps.category, asc(customerSteps.orderIndex)],
-  });
+      orderBy: [customerSteps.category, asc(customerSteps.orderIndex)],
+    }),
+    db.query.releases.findFirst({ where: eq(releases.id, releaseId) }),
+    db.query.releaseCustomers.findMany({ where: eq(releaseCustomers.releaseId, releaseId) }),
+    db.query.customerExecutionConfigs.findMany(),
+    db.query.stepExecutions.findMany({
+      where: and(eq(stepExecutions.releaseId, releaseId), eq(stepExecutions.type, 'jenkins')),
+      orderBy: desc(stepExecutions.createdAt),
+    }),
+  ]);
+
+  const enrollmentByCustomer = new Map(enrollments.map((row) => [row.customerId, row.environment]));
+  const configByCustomer = new Map(executionConfigs.map((row) => [row.customerId, row]));
+  const lastDeployByStep = new Map<number, { service?: string; branch?: string }>();
+  for (const execution of jenkinsExecutions) {
+    if (lastDeployByStep.has(execution.stepId)) continue;
+    const request = (execution.request ?? {}) as { service?: string; branch?: string };
+    lastDeployByStep.set(execution.stepId, { service: request.service, branch: request.branch });
+  }
 
   // Group by cluster
   const grouped = steps.reduce((acc, step) => {
+    const enrollmentEnvironment = enrollmentByCustomer.get(step.customerId) ?? null;
+    const executionConfig = configByCustomer.get(step.customerId);
+    let jenkinsPreview: { branch: string; source: string; error?: string } | undefined;
+    if (step.type === 'jenkins') {
+      try {
+        const resolved = resolveJenkinsTarget({
+          releaseScope: release?.environmentScope ?? null,
+          environment: enrollmentEnvironment,
+          jenkinsConfig: step.template?.executionConfig?.jenkins,
+          customerOverride: executionConfig?.stepOverrides?.[String(step.templateId ?? step.id)],
+          lastDeployment: lastDeployByStep.get(step.id),
+          servicePodMap: executionConfig?.jenkinsConfig?.servicePodMap,
+        });
+        jenkinsPreview = { branch: resolved.branch, source: resolved.source };
+      } catch (error) {
+        jenkinsPreview = {
+          branch: '',
+          source: 'none',
+          error: error instanceof Error ? error.message : 'Failed to resolve Jenkins branch',
+        };
+      }
+    }
+    const matrixStep = { ...step, enrollmentEnvironment, jenkinsPreview };
     const clusterId = step.customer.cluster?.id || 0;
-    const clusterName = step.customer.cluster?.name || 'Unknown';
     
     if (!acc[clusterId]) {
       acc[clusterId] = {
@@ -382,16 +439,18 @@ export async function getReleaseStepsGroupedByCluster(releaseId: number) {
     if (!acc[clusterId].customers[customerId]) {
       acc[clusterId].customers[customerId] = {
         customer: step.customer,
+        enrollmentEnvironment,
         steps: [],
       };
     }
     
-    acc[clusterId].customers[customerId].steps.push(step);
+    acc[clusterId].customers[customerId].steps.push(matrixStep);
     return acc;
   }, {} as Record<number, {
     cluster: typeof steps[0]['customer']['cluster'];
     customers: Record<number, {
       customer: typeof steps[0]['customer'];
+      enrollmentEnvironment: (typeof enrollments)[number]['environment'];
       steps: typeof steps;
     }>;
   }>);
@@ -458,11 +517,21 @@ export async function getStepStats(releaseId: number) {
 // verify, each with its template's executionConfig), and the per-customer
 // execution config (SQL defaults, jenkins mapping, step target overrides).
 export async function getCustomerRunPlan(releaseId: number, customerId: number) {
-  const customer = await db.query.customers.findFirst({
-    where: eq(customers.id, customerId),
-    with: { cluster: true },
-  });
+  const [release, customer, enrollment] = await Promise.all([
+    db.query.releases.findFirst({ where: eq(releases.id, releaseId) }),
+    db.query.customers.findFirst({
+      where: eq(customers.id, customerId),
+      with: { cluster: true },
+    }),
+    db.query.releaseCustomers.findFirst({
+      where: and(eq(releaseCustomers.releaseId, releaseId), eq(releaseCustomers.customerId, customerId)),
+    }),
+  ]);
+  if (!release) throw new Error('Release not found');
   if (!customer) throw new Error('Customer not found');
+  if (release.environmentScope && (!enrollment || !isEnvironmentAllowed(release.environmentScope, enrollment.environment))) {
+    throw new Error('This customer environment is not valid for the release environment scope.');
+  }
 
   const steps = await db.query.customerSteps.findMany({
     where: and(
@@ -478,5 +547,11 @@ export async function getCustomerRunPlan(releaseId: number, customerId: number) 
     where: eq(customerExecutionConfigs.customerId, customerId),
   });
 
-  return { customer, steps, executionConfig: executionConfig ?? null };
+  return {
+    customer,
+    steps,
+    executionConfig: executionConfig ?? null,
+    releaseEnvironmentScope: release.environmentScope,
+    enrollmentEnvironment: enrollment?.environment ?? null,
+  };
 }

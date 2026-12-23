@@ -19,6 +19,7 @@ import {
   recordJenkinsDeploy,
   updateJenkinsDeployStatus,
   getLastDeploy,
+  getJenkinsStepExecutionContext,
 } from '@/lib/actions/jenkins';
 import {
   listServices,
@@ -29,6 +30,11 @@ import {
 } from '@/lib/jenkins/browser';
 import { JenkinsPodsPanel } from '@/components/executors/jenkins-pods-panel';
 import { assertCustomerStepEligible } from '@/lib/actions/customer-steps';
+import {
+  jenkinsBranchSourceLabel,
+  resolveJenkinsTarget,
+  type JenkinsBranchSource,
+} from '@/lib/services/jenkins-target';
 
 interface JenkinsExecutorProps {
   customerStepId: number;
@@ -48,31 +54,43 @@ export function JenkinsExecutor({ customerStepId, customerId, namespace, kubeCon
   const [branchType, setBranchType] = useState<string | null>(null);
   const [branchError, setBranchError] = useState<string | null>(null);
   const [branch, setBranch] = useState<string>('');
+  const [branchSource, setBranchSource] = useState<JenkinsBranchSource>('none');
+  const [environmentBranch, setEnvironmentBranch] = useState<string | undefined>();
+  const [branchRevision, setBranchRevision] = useState(0);
   const [isDeploying, setIsDeploying] = useState(false);
   const [status, setStatus] = useState<DeployStatus | null>(null);
   const [deployError, setDeployError] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const metaRef = useRef<{ queueUrl?: string; buildUrl?: string }>({});
-  const restoredBranchRef = useRef<string | null>(null);
+  const lastDeploymentRef = useRef<{ service?: string | null; branch?: string | null } | null>(null);
+  const contextRef = useRef<Awaited<ReturnType<typeof getJenkinsStepExecutionContext>> | null>(null);
   const mappingRef = useRef<Awaited<ReturnType<typeof getCustomerJenkinsConfig>>>(null);
 
   // Load services and restore the last deploy (persisted in step_executions)
   useEffect(() => {
     (async () => {
       try {
-        const [mapping, last] = await Promise.all([
+        const [mapping, last, context] = await Promise.all([
           getCustomerJenkinsConfig(customerId),
           getLastDeploy(customerStepId).catch(() => null),
+          getJenkinsStepExecutionContext(customerStepId),
         ]);
         if (!mapping || (!mapping.view && !mapping.job)) {
           throw new Error('No Jenkins view or job is mapped to this customer. Configure it on the customer edit page.');
         }
         mappingRef.current = mapping;
+        contextRef.current = context;
+        lastDeploymentRef.current = last;
         const list = await listServices(mapping);
         setServices(list);
-        if (last?.service && list.includes(last.service)) {
-          restoredBranchRef.current = last.branch;
-          setService(last.service);
+        const resolved = resolveJenkinsTarget({
+          ...context,
+          lastDeployment: last,
+          servicePodMap: mapping.servicePodMap,
+          allowFirstChoice: true,
+        });
+        if (resolved.service && list.includes(resolved.service)) {
+          setService(resolved.service);
         } else if (list.length === 1) {
           setService(list[0]);
         }
@@ -96,27 +114,41 @@ export function JenkinsExecutor({ customerStepId, customerId, namespace, kubeCon
         setLoadError(err instanceof Error ? err.message : 'Failed to load services');
       }
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerId, customerStepId]);
 
   useEffect(() => {
-    if (!service || !mappingRef.current) return;
+    if (!service || !mappingRef.current || !contextRef.current) return;
+    let cancelled = false;
     setBranchChoices(null);
     setBranchType(null);
     setBranchError(null);
     setBranch('');
+    setBranchSource('none');
     getDeployParams(mappingRef.current, service)
       .then((params) => {
+        if (cancelled || !contextRef.current) return;
+        const resolved = resolveJenkinsTarget({
+          ...contextRef.current,
+          explicitService: service,
+          lastDeployment: lastDeploymentRef.current,
+          jenkinsDefaultBranch: params.default,
+          jenkinsBranchChoices: params.choices,
+          servicePodMap: mappingRef.current?.servicePodMap,
+          allowFirstChoice: true,
+        });
         setBranchChoices(params.choices);
         setBranchType(params.type);
-        setBranch(restoredBranchRef.current || params.default || params.choices?.[0] || '');
-        restoredBranchRef.current = null;
+        setBranch(resolved.branch);
+        setBranchSource(resolved.source);
+        setEnvironmentBranch(resolved.environmentBranch);
       })
       .catch((err) => {
+        if (cancelled) return;
         setBranchChoices(null);
         setBranchError(err instanceof Error ? err.message : 'Failed to load branch parameter');
       });
-  }, [customerId, service]);
+    return () => { cancelled = true; };
+  }, [customerId, service, branchRevision]);
 
   useEffect(() => {
     return () => {
@@ -155,11 +187,28 @@ export function JenkinsExecutor({ customerStepId, customerId, namespace, kubeCon
 
     try {
       await assertCustomerStepEligible(customerStepId);
-      const triggered = await triggerJenkinsBuild(mappingRef.current, service, branch);
+      const params = await getDeployParams(mappingRef.current, service);
+      const resolved = branch.trim()
+        ? { branch: branch.trim(), source: branchSource }
+        : resolveJenkinsTarget({
+            ...contextRef.current!,
+            explicitService: service,
+            lastDeployment: lastDeploymentRef.current,
+            jenkinsDefaultBranch: params.default,
+            jenkinsBranchChoices: params.choices,
+            servicePodMap: mappingRef.current.servicePodMap,
+            allowFirstChoice: true,
+          });
+      const triggered = await triggerJenkinsBuild(mappingRef.current, service, resolved.branch, {
+        choices: params.choices,
+      });
       const { executionId } = await recordJenkinsDeploy({
         customerStepId,
         service,
-        branch,
+        branch: resolved.branch,
+        environment: contextRef.current?.environment,
+        releaseEnvironmentScope: contextRef.current?.releaseScope,
+        branchSource: resolved.source,
         jobPath: triggered.jobPath,
         buildParams: triggered.buildParams,
         queueUrl: triggered.queueUrl,
@@ -230,7 +279,11 @@ export function JenkinsExecutor({ customerStepId, customerId, namespace, kubeCon
             <div className="space-y-2">
               <Label>Branch</Label>
               {branchChoices ? (
-                <Select value={branch} onValueChange={setBranch} disabled={isRunning}>
+                <Select
+                  value={branch}
+                  onValueChange={(value) => { setBranch(value); setBranchSource('explicit'); }}
+                  disabled={isRunning}
+                >
                   <SelectTrigger>
                     <SelectValue placeholder="Select a branch" />
                   </SelectTrigger>
@@ -243,10 +296,31 @@ export function JenkinsExecutor({ customerStepId, customerId, namespace, kubeCon
               ) : (
                 <Input
                   value={branch}
-                  onChange={(e) => setBranch(e.target.value)}
+                  onChange={(e) => { setBranch(e.target.value); setBranchSource('explicit'); }}
                   placeholder="e.g., main"
                   disabled={isRunning}
                 />
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-slate-500">
+                  Source: {jenkinsBranchSourceLabel(branchSource)}
+                  {contextRef.current?.environment ? ` · ${contextRef.current.environment.toUpperCase()}` : ''}
+                </p>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  disabled={isRunning}
+                  onClick={() => setBranchRevision((value) => value + 1)}
+                >
+                  Reset
+                </Button>
+              </div>
+              {branchSource === 'customer-override' && environmentBranch && branch !== environmentBranch && (
+                <p className="text-xs text-amber-600">
+                  Customer branch pin overrides the environment branch ({environmentBranch}).
+                </p>
               )}
               {!branchChoices && !branchError && branchType && /git/i.test(branchType) && (
                 <p className="text-xs text-slate-500">

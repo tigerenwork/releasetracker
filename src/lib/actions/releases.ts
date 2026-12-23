@@ -8,7 +8,9 @@ import {
   customers,
   releaseCustomers,
   type ReleaseType,
-  type ReleaseStatus,
+  type ReleaseEnvironmentScope,
+  type CustomerEnvironment,
+  type Customer,
   type StepTemplate,
 } from '@/lib/db/schema';
 import { eq, and, desc, inArray } from 'drizzle-orm';
@@ -18,10 +20,16 @@ import {
   replaceTemplateCollectionAssociations,
 } from '@/lib/services/step-eligibility';
 import { revalidatePath } from 'next/cache';
+import {
+  customerEnvironmentLabel,
+  isEnvironmentAllowed,
+  isReleaseEnvironmentScope,
+} from '@/lib/services/release-environment';
 
 export type ReleaseInput = {
   name: string;
   type: ReleaseType;
+  environmentScope?: ReleaseEnvironmentScope;
   versionNumber?: string;
   releaseDate?: Date;
   description?: string;
@@ -58,7 +66,50 @@ export async function instantiateTemplatesForCustomers(
   await db.insert(customerSteps).values(rows);
 }
 
+function validateReleaseScope(scope: unknown): asserts scope is ReleaseEnvironmentScope {
+  if (!isReleaseEnvironmentScope(scope)) {
+    throw new Error('Select Test/UAT or Production for the release environment scope.');
+  }
+}
+
+function validateCustomersForScope(scope: ReleaseEnvironmentScope | null, targetCustomers: Customer[]) {
+  if (!scope) return;
+  const incompatible = targetCustomers.filter((customer) => !isEnvironmentAllowed(scope, customer.environment));
+  if (incompatible.length > 0) {
+    const details = incompatible
+      .map((customer) => `${customer.name} (${customer.namespace}: ${customerEnvironmentLabel(customer.environment)})`)
+      .join(', ');
+    throw new Error(`Customers do not match the ${scope === 'production' ? 'Production' : 'Test/UAT'} release scope: ${details}`);
+  }
+}
+
+function validateRequestedCustomers(requestedIds: number[] | undefined, targetCustomers: Customer[]) {
+  if (!requestedIds) return;
+  const requested = new Set(requestedIds);
+  const loaded = new Set(targetCustomers.map((customer) => customer.id));
+  const missing = Array.from(requested).filter((id) => !loaded.has(id));
+  if (missing.length > 0) {
+    throw new Error(`Some selected customers are missing or inactive: ${missing.join(', ')}`);
+  }
+}
+
+function validateTemplateBranchMaps(templates: StepTemplate[], scope: ReleaseEnvironmentScope | null) {
+  if (!scope) return;
+  const required = scope === 'production'
+    ? (['production'] as const)
+    : (['test', 'uat'] as const);
+  for (const template of templates) {
+    const branchMap = template.executionConfig?.jenkins?.branchByEnvironment;
+    if (template.type !== 'jenkins' || branchMap === undefined) continue;
+    const missing = required.filter((environment) => !branchMap[environment]?.trim());
+    if (missing.length > 0) {
+      throw new Error(`Jenkins step "${template.name}" is missing ${missing.join(' and ').toUpperCase()} environment branch configuration.`);
+    }
+  }
+}
+
 export async function createRelease(data: ReleaseInput) {
+  validateReleaseScope(data.environmentScope);
   const [release] = await db.insert(releases).values({
     ...data,
     releaseDate: data.releaseDate || null,
@@ -69,6 +120,20 @@ export async function createRelease(data: ReleaseInput) {
 }
 
 export async function updateRelease(id: number, data: Partial<ReleaseInput>) {
+  if (data.environmentScope !== undefined) {
+    validateReleaseScope(data.environmentScope);
+    const current = await db.query.releases.findFirst({ where: eq(releases.id, id) });
+    if (!current) throw new Error('Release not found');
+    if (current.environmentScope !== data.environmentScope) {
+      const enrolled = await db.query.releaseCustomers.findFirst({
+        where: eq(releaseCustomers.releaseId, id),
+        columns: { customerId: true },
+      });
+      if (enrolled) {
+        throw new Error('Environment scope cannot change after customers are enrolled. Create a new scoped release instead.');
+      }
+    }
+  }
   const [release] = await db
     .update(releases)
     .set({ ...data, updatedAt: new Date() })
@@ -87,6 +152,7 @@ export async function activateRelease(id: number, customerIds?: number[]) {
   
   if (!release) throw new Error('Release not found');
   if (release.status !== 'draft') throw new Error('Release is not in draft status');
+  validateTemplateBranchMaps(release.templates, release.environmentScope);
   
   // If customerIds not provided, use all active customers (backward compatible)
   const targetCustomers = customerIds 
@@ -97,8 +163,16 @@ export async function activateRelease(id: number, customerIds?: number[]) {
         ),
       })
     : await db.query.customers.findMany({
-        where: eq(customers.isActive, true),
+        where: and(
+          eq(customers.isActive, true),
+          release.environmentScope
+            ? inArray(customers.environment, release.environmentScope === 'production' ? ['production'] : ['test', 'uat'])
+            : undefined
+        ),
       });
+
+  validateRequestedCustomers(customerIds, targetCustomers);
+  validateCustomersForScope(release.environmentScope, targetCustomers);
   
   await instantiateTemplatesForCustomers(
     id,
@@ -110,6 +184,7 @@ export async function activateRelease(id: number, customerIds?: number[]) {
   const enrollmentRows = targetCustomers.map(customer => ({
     releaseId: id,
     customerId: customer.id,
+    environment: release.environmentScope ? customer.environment as CustomerEnvironment : null,
   }));
   if (enrollmentRows.length > 0) {
     await db.insert(releaseCustomers).values(enrollmentRows).onConflictDoNothing();
@@ -152,6 +227,9 @@ export async function addCustomersToRelease(releaseId: number, customerIds: numb
       inArray(customers.id, newCustomerIds)
     ),
   });
+
+  validateRequestedCustomers(newCustomerIds, newCustomers);
+  validateCustomersForScope(release.environmentScope, newCustomers);
   
   await instantiateTemplatesForCustomers(
     releaseId,
@@ -163,6 +241,7 @@ export async function addCustomersToRelease(releaseId: number, customerIds: numb
   const enrollmentRows = newCustomers.map(customer => ({
     releaseId: releaseId,
     customerId: customer.id,
+    environment: release.environmentScope ? customer.environment as CustomerEnvironment : null,
   }));
   if (enrollmentRows.length > 0) {
     await db.insert(releaseCustomers).values(enrollmentRows).onConflictDoNothing();
@@ -241,7 +320,83 @@ export async function getReleaseEnrollments(releaseId: number) {
   });
 }
 
-export async function cloneRelease(id: number, newName: string) {
+export async function classifyLegacyReleaseEnvironment(
+  releaseId: number,
+  scope: ReleaseEnvironmentScope
+) {
+  validateReleaseScope(scope);
+  const release = await db.query.releases.findFirst({
+    where: eq(releases.id, releaseId),
+    with: { enrolledCustomers: { with: { customer: true } } },
+  });
+  if (!release) throw new Error('Release not found');
+  if (release.environmentScope) throw new Error('This release already has an environment scope.');
+
+  const enrolledCustomers = release.enrolledCustomers.map((row) => row.customer);
+  validateCustomersForScope(scope, enrolledCustomers);
+
+  for (const enrollment of release.enrolledCustomers) {
+    await db.update(releaseCustomers)
+      .set({ environment: enrollment.customer.environment as CustomerEnvironment })
+      .where(and(
+        eq(releaseCustomers.releaseId, releaseId),
+        eq(releaseCustomers.customerId, enrollment.customerId)
+      ));
+  }
+  const [updated] = await db.update(releases)
+    .set({ environmentScope: scope, updatedAt: new Date() })
+    .where(eq(releases.id, releaseId))
+    .returning();
+  revalidatePath('/releases');
+  revalidatePath(`/releases/${releaseId}`);
+  return updated;
+}
+
+export async function updateReleaseCustomerEnvironment(
+  releaseId: number,
+  customerId: number,
+  environment: CustomerEnvironment
+) {
+  const release = await db.query.releases.findFirst({ where: eq(releases.id, releaseId) });
+  if (!release) throw new Error('Release not found');
+  if (!release.environmentScope) throw new Error('Classify the legacy release before changing enrollment environments.');
+  if (!isEnvironmentAllowed(release.environmentScope, environment)) {
+    throw new Error(`The selected environment is not allowed in this ${release.environmentScope === 'production' ? 'Production' : 'Test/UAT'} release.`);
+  }
+  const enrollment = await db.query.releaseCustomers.findFirst({
+    where: and(eq(releaseCustomers.releaseId, releaseId), eq(releaseCustomers.customerId, customerId)),
+  });
+  if (!enrollment) throw new Error('Customer is not enrolled in this release');
+  if (enrollment.environment === environment) return enrollment;
+
+  const corrections = Array.isArray(release.metadata?.environmentCorrections)
+    ? release.metadata.environmentCorrections
+    : [];
+  const [updated] = await db.update(releaseCustomers)
+    .set({ environment })
+    .where(and(eq(releaseCustomers.releaseId, releaseId), eq(releaseCustomers.customerId, customerId)))
+    .returning();
+  await db.update(releases)
+    .set({
+      metadata: {
+        ...release.metadata,
+        environmentCorrections: [
+          ...corrections,
+          { customerId, from: enrollment.environment, to: environment, changedAt: new Date().toISOString() },
+        ],
+      },
+      updatedAt: new Date(),
+    })
+    .where(eq(releases.id, releaseId));
+  revalidatePath(`/releases/${releaseId}`);
+  return updated;
+}
+
+export async function cloneRelease(
+  id: number,
+  newName: string,
+  environmentScope?: ReleaseEnvironmentScope
+) {
   const original = await db.query.releases.findFirst({
     where: eq(releases.id, id),
     with: {
@@ -252,12 +407,15 @@ export async function cloneRelease(id: number, newName: string) {
   });
   
   if (!original) throw new Error('Release not found');
+  const targetScope = environmentScope ?? original.environmentScope;
+  validateReleaseScope(targetScope);
   
   // Create new release
   const [newRelease] = await db.insert(releases).values({
     name: newName,
     type: original.type,
     status: 'draft',
+    environmentScope: targetScope,
     versionNumber: original.versionNumber,
     description: `Cloned from: ${original.name}\n\n${original.description || ''}`,
   }).returning();

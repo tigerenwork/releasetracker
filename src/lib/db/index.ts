@@ -113,6 +113,7 @@ const CREATE_TABLES_SQL = `
     cluster_id INTEGER NOT NULL,
     namespace TEXT NOT NULL,
     name TEXT NOT NULL,
+    environment TEXT NOT NULL DEFAULT 'unassigned',
     description TEXT,
     website_url TEXT,
     is_active INTEGER DEFAULT 1,
@@ -128,6 +129,7 @@ const CREATE_TABLES_SQL = `
     name TEXT NOT NULL,
     type TEXT NOT NULL CHECK(type IN ('onboarding', 'release', 'hotfix')),
     status TEXT DEFAULT 'draft' CHECK(status IN ('draft', 'active', 'archived')),
+    environment_scope TEXT,
     version_number TEXT,
     release_date INTEGER,
     description TEXT,
@@ -186,6 +188,7 @@ const CREATE_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS release_customers (
     release_id INTEGER NOT NULL,
     customer_id INTEGER NOT NULL,
+    environment TEXT,
     enrolled_at INTEGER DEFAULT (unixepoch() * 1000),
     PRIMARY KEY (release_id, customer_id),
     FOREIGN KEY (release_id) REFERENCES releases(id) ON DELETE CASCADE,
@@ -487,6 +490,21 @@ function migrateSqlite(client: Database.Database) {
   if (!customerColumns.some((c) => c.name === 'website_url')) {
     client.exec('ALTER TABLE customers ADD COLUMN website_url TEXT');
   }
+  if (!customerColumns.some((c) => c.name === 'environment')) {
+    client.exec("ALTER TABLE customers ADD COLUMN environment TEXT NOT NULL DEFAULT 'unassigned'");
+  }
+
+  const releaseColumns = client.prepare('PRAGMA table_info(releases)').all() as { name: string }[];
+  if (!releaseColumns.some((c) => c.name === 'environment_scope')) {
+    client.exec('ALTER TABLE releases ADD COLUMN environment_scope TEXT');
+  }
+
+  const enrollmentColumns = client.prepare('PRAGMA table_info(release_customers)').all() as { name: string }[];
+  if (!enrollmentColumns.some((c) => c.name === 'environment')) {
+    client.exec('ALTER TABLE release_customers ADD COLUMN environment TEXT');
+  }
+  client.exec('CREATE INDEX IF NOT EXISTS idx_customers_environment ON customers(environment)');
+  client.exec('CREATE INDEX IF NOT EXISTS idx_release_customers_release_environment ON release_customers(release_id, environment)');
 
   const stepColumns = client.prepare('PRAGMA table_info(customer_steps)').all() as { name: string }[];
   if (!stepColumns.some((c) => c.name === 'is_eligible')) {
@@ -552,6 +570,21 @@ async function migrateTurso(client: ReturnType<typeof createClient>) {
   if (!customerColumns.rows.some((c) => c.name === 'website_url')) {
     await client.execute('ALTER TABLE customers ADD COLUMN website_url TEXT');
   }
+  if (!customerColumns.rows.some((c) => c.name === 'environment')) {
+    await client.execute("ALTER TABLE customers ADD COLUMN environment TEXT NOT NULL DEFAULT 'unassigned'");
+  }
+
+  const releaseColumns = await client.execute('PRAGMA table_info(releases)');
+  if (!releaseColumns.rows.some((c) => c.name === 'environment_scope')) {
+    await client.execute('ALTER TABLE releases ADD COLUMN environment_scope TEXT');
+  }
+
+  const enrollmentColumns = await client.execute('PRAGMA table_info(release_customers)');
+  if (!enrollmentColumns.rows.some((c) => c.name === 'environment')) {
+    await client.execute('ALTER TABLE release_customers ADD COLUMN environment TEXT');
+  }
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_customers_environment ON customers(environment)');
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_release_customers_release_environment ON release_customers(release_id, environment)');
 
   const stepColumns = await client.execute('PRAGMA table_info(customer_steps)');
   if (!stepColumns.rows.some((c) => c.name === 'is_eligible')) {
