@@ -51,5 +51,9 @@ hand-picking customers every time.
 - Applying a collection in the Add Customer dialog only selects members that
   are not already enrolled in the release (already-enrolled customers are not
   shown there at all).
-- Collections are purely a client-side selection aid: `activateRelease` /
-  `addCustomersToRelease` still receive plain customer ID arrays.
+- During activation, collections are a selection aid: `activateRelease` /
+  `addCustomersToRelease` receive plain customer ID arrays.
+- Template steps may also persist multi-collection scope associations. Scope is
+  evaluated when steps are instantiated or explicitly edited; multiple selected
+  collections use OR semantics and no associations means all enrolled customers.
+- Customer-specific custom steps are always eligible for their customer.

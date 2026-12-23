@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { CheckCircle, Circle, SkipForward, RotateCcw, FileText, Loader2, XCircle, Play } from 'lucide-react';
+import { CheckCircle, Circle, SkipForward, RotateCcw, FileText, Loader2, XCircle, Play, MinusCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { StepDetailPanel } from '@/components/steps/step-detail-panel';
 import { AddCustomStepDialog } from '@/components/steps/add-custom-step-dialog';
+import type { ScopeCollectionOption } from '@/components/steps/collection-scope-select';
 import { RUN_CUSTOMER_EVENT } from '@/components/releases/auto-run-controls';
 import {
   CUSTOMER_STEPS_PATCHED_EVENT,
@@ -18,12 +19,13 @@ interface ReleaseMatrixClientProps {
   stepsByCluster: any;
   category: 'deploy' | 'verify';
   releaseId: number;
+  collectionOptions?: ScopeCollectionOption[];
   // Archived releases render the matrix for viewing status/results only
   readOnly?: boolean;
 }
 
 function getDeployStatus(customerSteps: any[]): { done: number; total: number } {
-  const deploySteps = customerSteps.filter((s: any) => s.category === 'deploy');
+  const deploySteps = customerSteps.filter((s: any) => s.category === 'deploy' && s.isEligible !== false);
   const done = deploySteps.filter((s: any) => s.status === 'done' || s.status === 'skipped').length;
   return { done, total: deploySteps.length };
 }
@@ -37,7 +39,7 @@ const statusIcons = {
   reverted: <RotateCcw className="w-5 h-5 text-red-500" />,
 };
 
-export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, readOnly = false }: ReleaseMatrixClientProps) {
+export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, collectionOptions = [], readOnly = false }: ReleaseMatrixClientProps) {
   const router = useRouter();
   const [selectedStep, setSelectedStep] = useState<any>(null);
   const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
@@ -270,7 +272,8 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, readO
                                   variant="ghost"
                                   size="icon"
                                   className="h-7 w-7"
-                                  title="Auto-run this customer's steps (deploy + verify)"
+                                  title={customer.steps.some((step: any) => step.isEligible) ? "Auto-run this customer's steps (deploy + verify)" : 'No eligible steps'}
+                                  disabled={!customer.steps.some((step: any) => step.isEligible)}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     window.dispatchEvent(
@@ -288,7 +291,7 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, readO
                                   releaseId={releaseId}
                                   customerId={customer.customer.id}
                                   customerName={customer.customer.name}
-                                  steps={customer.steps}
+                                  steps={customer.steps.filter((step: any) => step.isEligible !== false)}
                                   onComplete={() => router.refresh()}
                                 />
                               )}
@@ -299,6 +302,7 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, readO
                                   customerName={customer.customer.name}
                                   category={category}
                                   existingSteps={steps.map((s: any) => ({ id: s.id, name: s.name, orderIndex: s.orderIndex }))}
+                                  collectionOptions={collectionOptions}
                                   onAdd={async (data) => {
                                     const { addCustomStep } = await import('@/lib/actions/customer-steps');
                                     await addCustomStep(releaseId, customer.customer.id, data);
@@ -319,13 +323,22 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, readO
                               <span className="text-xs text-slate-400 w-6">{stepIndex + 1}.</span>
                               <div>
                                 <p className="font-medium text-sm">{step.name}</p>
-                                <div className="flex gap-1 mt-1">
+                                <div className="flex flex-wrap gap-1 mt-1">
                                   {step.isCustom && (
                                     <Badge variant="outline" className="text-xs bg-purple-50 text-purple-700 border-purple-200">
                                       <FileText className="w-3 h-3 mr-1" />
                                       custom
                                     </Badge>
                                   )}
+                                  {step.template?.collectionScopes?.length > 0 ? (
+                                    step.template.collectionScopes.map((scope: { collectionId: number; collection?: { name?: string | null } | null }) => (
+                                      <Badge key={scope.collectionId} variant="secondary" className="text-[10px] px-1.5 py-0">
+                                        {scope.collection?.name ?? `Collection #${scope.collectionId}`}
+                                      </Badge>
+                                    ))
+                                  ) : !step.isCustom ? (
+                                    <Badge variant="secondary" className="text-[10px] px-1.5 py-0">All customers</Badge>
+                                  ) : null}
                                 </div>
                               </div>
                             </div>
@@ -345,16 +358,30 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, readO
 
                             const hasNotes = !!customerStep.notes;
                             const isStepOverridden = !!customerStep.isOverridden;
+                            const isEligible = customerStep.isEligible !== false;
+                            const scopeNames = (customerStep.template?.collectionScopes ?? step.template?.collectionScopes ?? [])
+                              .map((scope: { collection?: { name?: string | null } | null }) => scope.collection?.name)
+                              .filter(Boolean)
+                              .join(' or ');
 
                             return (
-                              <td key={customer.customer.id} className="p-0 text-center">
+                              <td key={customer.customer.id} className={`p-0 text-center ${isEligible ? '' : 'bg-slate-50/70'}`}>
                                 <button
-                                  onClick={() => handleStepClick(customerStep, step.template)}
-                                  className="w-full h-full min-h-[48px] px-3 py-2 flex items-center justify-center cursor-pointer hover:bg-slate-100 rounded transition-colors"
-                                  title={hasNotes ? customerStep.notes : (isStepOverridden ? 'Content overridden from template' : undefined)}
+                                  onClick={() => handleStepClick(customerStep, customerStep.template ?? step.template)}
+                                  aria-disabled={!isEligible}
+                                  className={`w-full h-full min-h-[48px] px-3 py-2 flex items-center justify-center rounded transition-colors ${
+                                    isEligible
+                                      ? 'cursor-pointer hover:bg-slate-100'
+                                      : 'cursor-not-allowed opacity-50 hover:bg-transparent'
+                                  }`}
+                                  title={!isEligible
+                                    ? `Not eligible: customer is not in ${scopeNames || 'the selected collections'}`
+                                    : (hasNotes ? customerStep.notes : (isStepOverridden ? 'Content overridden from template' : undefined))}
                                 >
                                   <span className="relative inline-flex hover:scale-110 transition-transform">
-                                    {statusIcons[customerStep.status as keyof typeof statusIcons]}
+                                    {isEligible
+                                      ? statusIcons[customerStep.status as keyof typeof statusIcons]
+                                      : <MinusCircle className="w-5 h-5 text-slate-400" />}
                                     {hasNotes && (
                                       <span className="absolute -top-1 -right-1 w-2 h-2 bg-orange-400 rounded-full" />
                                     )}
@@ -382,7 +409,7 @@ export function ReleaseMatrixClient({ stepsByCluster, category, releaseId, readO
         template={selectedTemplate}
         isOpen={isPanelOpen}
         onClose={() => setIsPanelOpen(false)}
-        readOnly={readOnly}
+        readOnly={readOnly || selectedStep?.isEligible === false}
         onMarkDone={markStepDone}
         onSkip={skipStep}
         onRevert={markStepReverted}

@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Loader2, Play, Copy, CheckCircle, XCircle } from 'lucide-react';
 import { agentBridge, type ExecutionResult } from '@/lib/services/agent-bridge';
+import { assertCustomerStepEligible } from '@/lib/actions/customer-steps';
 
 interface RESTStepExecutorProps {
   stepId: number;
@@ -50,6 +51,7 @@ export function RESTStepExecutor({
     setResult(null);
 
     try {
+      await assertCustomerStepEligible(stepId);
       const executionResult = await agentBridge.executeREST(
         {
           customerId,

@@ -4,6 +4,12 @@ import { db } from '@/lib/db';
 import { stepTemplates, customerSteps, releases, releaseCustomers, type StepCategory, type StepType, type StepExecutionConfig } from '@/lib/db/schema';
 import { eq, and } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
+import { instantiateTemplatesForCustomers } from '@/lib/actions/releases';
+import {
+  recalculateTemplateEligibility,
+  replaceTemplateCollectionAssociations,
+  validateCollectionIds,
+} from '@/lib/services/step-eligibility';
 
 export type StepTemplateInput = {
   releaseId: number;
@@ -14,10 +20,15 @@ export type StepTemplateInput = {
   orderIndex: number;
   description?: string;
   executionConfig?: StepExecutionConfig | null;
+  collectionIds?: number[];
 };
 
 export async function addStepTemplate(data: StepTemplateInput) {
-  const [template] = await db.insert(stepTemplates).values(data).returning();
+  const collectionIds = await validateCollectionIds(data.collectionIds ?? []);
+  const templateData = { ...data };
+  delete templateData.collectionIds;
+  const [template] = await db.insert(stepTemplates).values(templateData).returning();
+  await replaceTemplateCollectionAssociations(template.id, collectionIds);
 
   // If the release is active, propagate new step to all enrolled customers
   const release = await db.query.releases.findFirst({
@@ -30,23 +41,11 @@ export async function addStepTemplate(data: StepTemplateInput) {
       where: eq(releaseCustomers.releaseId, data.releaseId),
     });
 
-    if (enrolled.length > 0) {
-      await db.insert(customerSteps).values(
-        enrolled.map(rc => ({
-          releaseId: data.releaseId,
-          customerId: rc.customerId,
-          templateId: template.id,
-          name: template.name,
-          category: template.category,
-          type: template.type,
-          content: template.content,
-          orderIndex: template.orderIndex,
-          status: 'pending' as const,
-          isCustom: false,
-          isOverridden: false,
-        }))
-      );
-    }
+    await instantiateTemplatesForCustomers(
+      data.releaseId,
+      [template],
+      enrolled.map((row) => row.customerId)
+    );
   }
 
   revalidatePath(`/releases/${data.releaseId}/steps`);
@@ -61,11 +60,24 @@ export async function updateStepTemplate(id: number, data: Partial<StepTemplateI
   
   if (!template) throw new Error('Step template not found');
   
-  const [updated] = await db
-    .update(stepTemplates)
-    .set(data)
-    .where(eq(stepTemplates.id, id))
-    .returning();
+  const normalizedCollectionIds = data.collectionIds === undefined
+    ? undefined
+    : await validateCollectionIds(data.collectionIds);
+  const templateData = { ...data };
+  delete templateData.collectionIds;
+  const [updated] = Object.keys(templateData).length > 0
+    ? await db
+        .update(stepTemplates)
+        .set(templateData)
+        .where(eq(stepTemplates.id, id))
+        .returning()
+    : [template];
+
+  let scopeSummary: { eligible: number; ineligible: number } | null = null;
+  if (normalizedCollectionIds !== undefined) {
+    await replaceTemplateCollectionAssociations(id, normalizedCollectionIds);
+    scopeSummary = await recalculateTemplateEligibility(id);
+  }
   
   // Update pending customer steps
   if (data.content) {
@@ -90,7 +102,7 @@ export async function updateStepTemplate(id: number, data: Partial<StepTemplateI
   
   revalidatePath(`/releases/${template.releaseId}/steps`);
   revalidatePath(`/releases/${template.releaseId}`);
-  return updated;
+  return { ...updated, scopeSummary };
 }
 
 export async function deleteStepTemplate(id: number) {
@@ -156,6 +168,7 @@ export async function getStepTemplatesByRelease(releaseId: number) {
   return db.query.stepTemplates.findMany({
     where: eq(stepTemplates.releaseId, releaseId),
     orderBy: [stepTemplates.category, stepTemplates.orderIndex],
+    with: { collectionScopes: { with: { collection: true } } },
   });
 }
 

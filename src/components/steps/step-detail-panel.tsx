@@ -207,6 +207,8 @@ export function StepDetailPanel({
 
   if (!step) return null;
 
+  const isIneligible = step.isEligible === false;
+  readOnly = readOnly || isIneligible;
   const isCustom = step.isCustom;
   const isOverridden = step.isOverridden;
   const hasTemplate = !!step.templateId;
@@ -358,7 +360,20 @@ export function StepDetailPanel({
               </div>
               <Badge variant="outline">{typeLabels[step.type as keyof typeof typeLabels]}</Badge>
               <Badge variant="outline" className="capitalize">{step.category}</Badge>
+              {isIneligible && (
+                <Badge variant="secondary" className="bg-slate-200 text-slate-700">Not eligible</Badge>
+              )}
             </div>
+
+            {isIneligible && (
+              <div className="rounded-md bg-slate-100 p-3 text-sm text-slate-600">
+                Not eligible for this customer: customer is outside the selected collections (
+                {(step.template?.collectionScopes ?? template?.collectionScopes ?? [])
+                  .map((scope: { collection?: { name?: string | null } | null }) => scope.collection?.name)
+                  .filter(Boolean)
+                  .join(' or ') || 'collection unavailable'}). Execution and status changes are disabled.
+              </div>
+            )}
 
             <Separator />
 
@@ -423,7 +438,7 @@ export function StepDetailPanel({
             <Separator />
 
             {/* Jenkins executor */}
-            {step.type === 'jenkins' && (
+            {!readOnly && step.type === 'jenkins' && (
               <JenkinsExecutor
                 customerStepId={step.id}
                 customerId={step.customerId}
@@ -435,7 +450,7 @@ export function StepDetailPanel({
             {step.type === 'jenkins' && <Separator />}
 
             {/* Bash executor: pick pod/container and run the step's commands in-place */}
-            {step.type === 'bash' && (
+            {!readOnly && step.type === 'bash' && (
               <BashExecutor
                 stepId={step.id}
                 customerId={step.customerId}
@@ -450,7 +465,7 @@ export function StepDetailPanel({
 
             {/* SQL executor: runs the step's SQL in the target pod, connection
                 string comes from an env var inside the container */}
-            {step.type === 'sql' && (
+            {!readOnly && step.type === 'sql' && (
               <SqlExecutor
                 stepId={step.id}
                 customerId={step.customerId}
@@ -465,7 +480,7 @@ export function StepDetailPanel({
 
             {/* ConfigMap executor: set KEY=VALUE env vars on a ConfigMap
                 referenced by the selected pod's Deployment */}
-            {step.type === 'configmap' && (
+            {!readOnly && step.type === 'configmap' && (
               <ConfigMapExecutor
                 stepId={step.id}
                 customerId={step.customerId}

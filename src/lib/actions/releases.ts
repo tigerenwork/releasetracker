@@ -9,8 +9,14 @@ import {
   releaseCustomers,
   type ReleaseType,
   type ReleaseStatus,
+  type StepTemplate,
 } from '@/lib/db/schema';
 import { eq, and, desc, inArray } from 'drizzle-orm';
+import {
+  calculateEligibilityMap,
+  eligibilityPairKey,
+  replaceTemplateCollectionAssociations,
+} from '@/lib/services/step-eligibility';
 import { revalidatePath } from 'next/cache';
 
 export type ReleaseInput = {
@@ -20,6 +26,37 @@ export type ReleaseInput = {
   releaseDate?: Date;
   description?: string;
 };
+
+export async function instantiateTemplatesForCustomers(
+  releaseId: number,
+  templates: StepTemplate[],
+  customerIds: number[]
+) {
+  const uniqueCustomerIds = Array.from(new Set(customerIds));
+  if (templates.length === 0 || uniqueCustomerIds.length === 0) return;
+
+  const eligibility = await calculateEligibilityMap(
+    templates.map((template) => template.id),
+    uniqueCustomerIds
+  );
+  const rows = templates.flatMap((template) =>
+    uniqueCustomerIds.map((customerId) => ({
+      releaseId,
+      customerId,
+      templateId: template.id,
+      name: template.name,
+      category: template.category,
+      type: template.type,
+      content: template.content,
+      orderIndex: template.orderIndex,
+      status: 'pending' as const,
+      isCustom: false,
+      isOverridden: false,
+      isEligible: eligibility.get(eligibilityPairKey(template.id, customerId)) ?? true,
+    }))
+  );
+  await db.insert(customerSteps).values(rows);
+}
 
 export async function createRelease(data: ReleaseInput) {
   const [release] = await db.insert(releases).values({
@@ -63,26 +100,11 @@ export async function activateRelease(id: number, customerIds?: number[]) {
         where: eq(customers.isActive, true),
       });
   
-  // Create customer steps from templates
-  const customerStepsToInsert = targetCustomers.flatMap(customer => 
-    release.templates.map(template => ({
-      releaseId: id,
-      customerId: customer.id,
-      templateId: template.id,
-      name: template.name,
-      category: template.category,
-      type: template.type,
-      content: template.content,
-      orderIndex: template.orderIndex,
-      status: 'pending' as const,
-      isCustom: false,
-      isOverridden: false,
-    }))
+  await instantiateTemplatesForCustomers(
+    id,
+    release.templates,
+    targetCustomers.map((customer) => customer.id)
   );
-  
-  if (customerStepsToInsert.length > 0) {
-    await db.insert(customerSteps).values(customerStepsToInsert);
-  }
 
   // Record enrollment in release_customers join table
   const enrollmentRows = targetCustomers.map(customer => ({
@@ -110,12 +132,11 @@ export async function addCustomersToRelease(releaseId: number, customerIds: numb
   if (!release) throw new Error('Release not found');
   if (release.status !== 'active') throw new Error('Release must be active to add customers');
   
-  // Get existing customer IDs in this release
-  const existingSteps = await db.query.customerSteps.findMany({
-    where: eq(customerSteps.releaseId, releaseId),
+  const existingEnrollments = await db.query.releaseCustomers.findMany({
+    where: eq(releaseCustomers.releaseId, releaseId),
     columns: { customerId: true },
   });
-  const existingCustomerIds = new Set(existingSteps.map((s: { customerId: number }) => s.customerId));
+  const existingCustomerIds = new Set(existingEnrollments.map((row) => row.customerId));
   
   // Filter out customers already in the release
   const newCustomerIds = customerIds.filter(id => !existingCustomerIds.has(id));
@@ -132,26 +153,11 @@ export async function addCustomersToRelease(releaseId: number, customerIds: numb
     ),
   });
   
-  // Create customer steps from current templates
-  const customerStepsToInsert = newCustomers.flatMap(customer => 
-    release.templates.map(template => ({
-      releaseId: releaseId,
-      customerId: customer.id,
-      templateId: template.id,
-      name: template.name,
-      category: template.category,
-      type: template.type,
-      content: template.content,
-      orderIndex: template.orderIndex,
-      status: 'pending' as const,
-      isCustom: false,
-      isOverridden: false,
-    }))
+  await instantiateTemplatesForCustomers(
+    releaseId,
+    release.templates,
+    newCustomers.map((customer) => customer.id)
   );
-  
-  if (customerStepsToInsert.length > 0) {
-    await db.insert(customerSteps).values(customerStepsToInsert);
-  }
 
   // Record enrollment in release_customers join table
   const enrollmentRows = newCustomers.map(customer => ({
@@ -207,6 +213,11 @@ export async function getReleaseById(id: number) {
     with: {
       templates: {
         orderBy: [stepTemplates.category, stepTemplates.orderIndex],
+        with: {
+          collectionScopes: {
+            with: { collection: true },
+          },
+        },
       },
     },
   });
@@ -219,10 +230,25 @@ export async function getActiveReleases() {
   });
 }
 
+export async function getReleaseEnrollments(releaseId: number) {
+  return db.query.releaseCustomers.findMany({
+    where: eq(releaseCustomers.releaseId, releaseId),
+    with: {
+      customer: {
+        with: { cluster: true },
+      },
+    },
+  });
+}
+
 export async function cloneRelease(id: number, newName: string) {
   const original = await db.query.releases.findFirst({
     where: eq(releases.id, id),
-    with: { templates: true },
+    with: {
+      templates: {
+        with: { collectionScopes: true },
+      },
+    },
   });
   
   if (!original) throw new Error('Release not found');
@@ -236,19 +262,20 @@ export async function cloneRelease(id: number, newName: string) {
     description: `Cloned from: ${original.name}\n\n${original.description || ''}`,
   }).returning();
   
-  // Clone templates (executionConfig carries the auto-run target defaults)
-  if (original.templates.length > 0) {
-    await db.insert(stepTemplates).values(
-      original.templates.map(t => ({
-        releaseId: newRelease.id,
-        name: t.name,
-        category: t.category,
-        type: t.type,
-        content: t.content,
-        orderIndex: t.orderIndex,
-        description: t.description,
-        executionConfig: t.executionConfig,
-      }))
+  for (const t of original.templates) {
+    const [cloned] = await db.insert(stepTemplates).values({
+      releaseId: newRelease.id,
+      name: t.name,
+      category: t.category,
+      type: t.type,
+      content: t.content,
+      orderIndex: t.orderIndex,
+      description: t.description,
+      executionConfig: t.executionConfig,
+    }).returning();
+    await replaceTemplateCollectionAssociations(
+      cloned.id,
+      t.collectionScopes.map((scope) => scope.collectionId)
     );
   }
   
@@ -261,7 +288,7 @@ export async function getReleaseStats() {
   const activeReleases = allReleases.filter(r => r.status === 'active');
   
   // Count total customer steps by status
-  const allSteps = await db.query.customerSteps.findMany();
+  const allSteps = (await db.query.customerSteps.findMany()).filter((step) => step.isEligible);
   const pendingSteps = allSteps.filter(s => s.status === 'pending').length;
   const doneSteps = allSteps.filter(s => s.status === 'done').length;
   const skippedSteps = allSteps.filter(s => s.status === 'skipped').length;

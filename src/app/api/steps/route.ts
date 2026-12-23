@@ -4,7 +4,7 @@ import { addStepTemplate, getNextOrderIndex } from '@/lib/actions/step-templates
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { releaseId, category, name, type, content, description, executionConfig } = body;
+    const { releaseId, category, name, type, content, description, executionConfig, collectionIds } = body;
 
     const orderIndex = await getNextOrderIndex(releaseId, category);
 
@@ -17,6 +17,7 @@ export async function POST(request: NextRequest) {
       orderIndex,
       description,
       executionConfig: executionConfig ?? null,
+      collectionIds: collectionIds ?? [],
     });
 
     return NextResponse.json(step);

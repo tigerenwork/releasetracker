@@ -27,6 +27,7 @@ import {
   markStepRunning,
   markStepDone,
   markStepFailed,
+  assertCustomerStepEligible,
 } from '@/lib/actions/customer-steps';
 import {
   getLastScriptExecution,
@@ -561,6 +562,7 @@ export async function runCustomerSteps(
       return { customerId, status: 'cancelled', executed };
     }
     if (!isRunnable(step)) continue;
+    await assertCustomerStepEligible(step.id);
 
     // Manual-only step: pause and let the user handle it via the panel
     if (step.type === 'text' || step.type === 'checklist') {

@@ -20,6 +20,7 @@ import {
   getLastScriptExecution,
   saveScriptExecution,
 } from '@/lib/actions/step-executions';
+import { assertCustomerStepEligible } from '@/lib/actions/customer-steps';
 import {
   buildDetectSchemaScript,
   buildSqlScript,
@@ -175,6 +176,7 @@ export function SqlExecutor({ stepId, customerId, releaseId, content, namespace,
 
   const runScript = async (script: string) => {
     if (!agentBridge || !podName) throw new Error('No pod selected');
+    await assertCustomerStepEligible(stepId);
     return agentBridge.executeScript(
       {
         customerId,

@@ -23,6 +23,7 @@ import {
 } from '@/lib/services/agent-bridge';
 import { appFromPodName } from '@/lib/grafana';
 import { recordConfigMapEdit } from '@/lib/actions/config-map-edits';
+import { assertCustomerStepEligible } from '@/lib/actions/customer-steps';
 import { parseConfigMapContent, beforeValuesFromData } from '@/lib/configmap-content';
 
 interface ConfigMapExecutorProps {
@@ -154,6 +155,7 @@ export function ConfigMapExecutor({ stepId, customerId, releaseId, content, name
 
     const patch = { set: vars, delete: delKeys };
     try {
+      await assertCustomerStepEligible(stepId);
       // Capture previous values before apply so history can show before→after
       let before: Record<string, string> | undefined;
       try {
@@ -201,6 +203,7 @@ export function ConfigMapExecutor({ stepId, customerId, releaseId, content, name
     setRestarting(true);
     setRestartMessage(null);
     try {
+      await assertCustomerStepEligible(stepId);
       const res = await agentBridge.rolloutRestart(bridgeContext(), deploymentName);
       setRestartMessage(
         res.success

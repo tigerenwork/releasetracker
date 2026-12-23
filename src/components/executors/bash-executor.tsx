@@ -18,6 +18,7 @@ import {
   getLastScriptExecution,
   saveScriptExecution,
 } from '@/lib/actions/step-executions';
+import { assertCustomerStepEligible } from '@/lib/actions/customer-steps';
 
 interface BashExecutorProps {
   stepId: number;
@@ -142,6 +143,7 @@ export function BashExecutor({ stepId, customerId, releaseId, content, namespace
     setCompletedAt(null);
 
     try {
+      await assertCustomerStepEligible(stepId);
       const executionResult = await agentBridge.executeScript(
         {
           customerId,

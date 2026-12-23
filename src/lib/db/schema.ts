@@ -81,6 +81,7 @@ export const stepTemplates = sqliteTable('step_templates', {
 export const stepTemplatesRelations = relations(stepTemplates, ({ one, many }) => ({
   release: one(releases, { fields: [stepTemplates.releaseId], references: [releases.id] }),
   customerSteps: many(customerSteps),
+  collectionScopes: many(stepTemplateCollections),
 }));
 
 // ==================== Customer Steps ====================
@@ -111,6 +112,7 @@ export const customerSteps = sqliteTable('customer_steps', {
   // Flags
   isCustom: integer('is_custom', { mode: 'boolean' }).default(false),
   isOverridden: integer('is_overridden', { mode: 'boolean' }).default(false),
+  isEligible: integer('is_eligible', { mode: 'boolean' }).notNull().default(true),
   
   createdAt: integer('created_at', { mode: 'timestamp' }).$defaultFn(() => new Date()),
   updatedAt: integer('updated_at', { mode: 'timestamp' }).$defaultFn(() => new Date()),
@@ -323,6 +325,7 @@ export const customerCollections = sqliteTable('customer_collections', {
 
 export const customerCollectionsRelations = relations(customerCollections, ({ many }) => ({
   members: many(collectionCustomers),
+  stepTemplates: many(stepTemplateCollections),
 }));
 
 export const collectionCustomers = sqliteTable('collection_customers', {
@@ -336,6 +339,19 @@ export const collectionCustomers = sqliteTable('collection_customers', {
 export const collectionCustomersRelations = relations(collectionCustomers, ({ one }) => ({
   collection: one(customerCollections, { fields: [collectionCustomers.collectionId], references: [customerCollections.id] }),
   customer: one(customers, { fields: [collectionCustomers.customerId], references: [customers.id] }),
+}));
+
+export const stepTemplateCollections = sqliteTable('step_template_collections', {
+  templateId: integer('template_id').notNull().references(() => stepTemplates.id, { onDelete: 'cascade' }),
+  collectionId: integer('collection_id').notNull().references(() => customerCollections.id, { onDelete: 'restrict' }),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.templateId, table.collectionId] }),
+  collectionIdx: index('idx_step_template_collections_collection').on(table.collectionId),
+}));
+
+export const stepTemplateCollectionsRelations = relations(stepTemplateCollections, ({ one }) => ({
+  template: one(stepTemplates, { fields: [stepTemplateCollections.templateId], references: [stepTemplates.id] }),
+  collection: one(customerCollections, { fields: [stepTemplateCollections.collectionId], references: [customerCollections.id] }),
 }));
 
 // ==================== Types ====================
@@ -368,6 +384,9 @@ export type NewCustomerCollection = typeof customerCollections.$inferInsert;
 
 export type CollectionCustomer = typeof collectionCustomers.$inferSelect;
 export type NewCollectionCustomer = typeof collectionCustomers.$inferInsert;
+
+export type StepTemplateCollection = typeof stepTemplateCollections.$inferSelect;
+export type NewStepTemplateCollection = typeof stepTemplateCollections.$inferInsert;
 
 export type ConfigMapEdit = typeof configMapEdits.$inferSelect;
 export type NewConfigMapEdit = typeof configMapEdits.$inferInsert;

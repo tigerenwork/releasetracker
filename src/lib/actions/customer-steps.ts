@@ -6,11 +6,39 @@ import {
   customers,
   customerExecutionConfigs,
   releaseCustomers,
+  stepTemplates,
   type StepCategory, 
   type StepType 
 } from '@/lib/db/schema';
 import { eq, and, asc, inArray } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
+import { instantiateTemplatesForCustomers } from '@/lib/actions/releases';
+import {
+  replaceTemplateCollectionAssociations,
+  validateCollectionIds,
+} from '@/lib/services/step-eligibility';
+
+const templateScopeRelation = {
+  with: { collectionScopes: { with: { collection: true } } },
+} as const;
+
+async function getStepOrThrow(stepId: number) {
+  const step = await db.query.customerSteps.findFirst({
+    where: eq(customerSteps.id, stepId),
+  });
+  if (!step) throw new Error('Step not found');
+  return step;
+}
+
+async function assertEligibleForNewAction(stepId: number) {
+  const step = await getStepOrThrow(stepId);
+  if (!step.isEligible) throw new Error('This step is not eligible for the customer in the selected collections.');
+  return step;
+}
+
+export async function assertCustomerStepEligible(stepId: number) {
+  await assertEligibleForNewAction(stepId);
+}
 
 export type CustomStepInput = {
   name: string;
@@ -19,6 +47,7 @@ export type CustomStepInput = {
   content: string;
   orderIndex: number;
   addToTemplate?: boolean;
+  collectionIds?: number[];
 };
 
 export async function getCustomerSteps(releaseId: number, customerId: number) {
@@ -28,11 +57,12 @@ export async function getCustomerSteps(releaseId: number, customerId: number) {
       eq(customerSteps.customerId, customerId)
     ),
     orderBy: [customerSteps.category, asc(customerSteps.orderIndex)],
-    with: { template: true },
+    with: { template: templateScopeRelation },
   });
 }
 
 export async function overrideStepContent(stepId: number, newContent: string) {
+  await assertEligibleForNewAction(stepId);
   const [step] = await db
     .update(customerSteps)
     .set({ 
@@ -52,38 +82,27 @@ export async function addCustomStep(
   customerId: number,
   data: CustomStepInput
 ) {
-  const { addToTemplate, ...stepData } = data;
-  
-  // If addToTemplate is true, create template step first
+  const { addToTemplate, collectionIds, ...stepData } = data;
+
   if (addToTemplate) {
-    const { stepTemplates } = await import('@/lib/db/schema');
-    
+    const normalizedIds = await validateCollectionIds(collectionIds ?? []);
     const [template] = await db.insert(stepTemplates).values({
       ...stepData,
       releaseId,
       description: null,
     }).returning();
-    
-    // Add to all customers already enrolled in this release
+    await replaceTemplateCollectionAssociations(template.id, normalizedIds);
+
     const enrolled = await db.query.releaseCustomers.findMany({
       where: eq(releaseCustomers.releaseId, releaseId),
+      columns: { customerId: true },
     });
-    
-    const stepsToInsert = enrolled.map(rc => ({
+    await instantiateTemplatesForCustomers(
       releaseId,
-      customerId: rc.customerId,
-      templateId: template.id,
-      ...stepData,
-      status: 'pending' as const,
-      isCustom: false,
-      isOverridden: false,
-    }));
-    
-    if (stepsToInsert.length > 0) {
-      await db.insert(customerSteps).values(stepsToInsert);
-    }
-    
-    // Return the step for the requested customer
+      [template],
+      enrolled.map((row) => row.customerId)
+    );
+
     const [step] = await db.query.customerSteps.findMany({
       where: and(
         eq(customerSteps.releaseId, releaseId),
@@ -91,12 +110,15 @@ export async function addCustomStep(
         eq(customerSteps.templateId, template.id)
       ),
     });
-    
+
     revalidatePath(`/releases/${releaseId}`);
     return step;
   }
-  
-  // Original behavior: custom step for single customer
+
+  if (collectionIds && collectionIds.length > 0) {
+    throw new Error('Collection scope is only available when adding a step to the template');
+  }
+
   const [step] = await db.insert(customerSteps).values({
     ...stepData,
     releaseId,
@@ -105,16 +127,14 @@ export async function addCustomStep(
     status: 'pending',
     isCustom: true,
     isOverridden: false,
+    isEligible: true,
   }).returning();
   revalidatePath(`/releases/${releaseId}`);
   return step;
 }
 
 export async function toggleChecklistItem(stepId: number, index: number, checked: boolean) {
-  const step = await db.query.customerSteps.findFirst({
-    where: eq(customerSteps.id, stepId),
-  });
-  if (!step) throw new Error('Step not found');
+  const step = await assertEligibleForNewAction(stepId);
 
   const current = new Set(step.checklistState ?? []);
   if (checked) {
@@ -134,6 +154,10 @@ export async function toggleChecklistItem(stepId: number, index: number, checked
 }
 
 export async function markStepDone(stepId: number, notes?: string) {
+  const existing = await getStepOrThrow(stepId);
+  if (!existing.isEligible && existing.status !== 'running') {
+    throw new Error('This step is not eligible for the customer in the selected collections.');
+  }
   const [step] = await db
     .update(customerSteps)
     .set({ 
@@ -149,6 +173,7 @@ export async function markStepDone(stepId: number, notes?: string) {
 }
 
 export async function markStepRunning(stepId: number) {
+  await assertEligibleForNewAction(stepId);
   const [step] = await db
     .update(customerSteps)
     .set({ 
@@ -162,6 +187,10 @@ export async function markStepRunning(stepId: number) {
 }
 
 export async function markStepFailed(stepId: number, notes?: string) {
+  const existing = await getStepOrThrow(stepId);
+  if (!existing.isEligible && existing.status !== 'running') {
+    throw new Error('This step is not eligible for the customer in the selected collections.');
+  }
   const [step] = await db
     .update(customerSteps)
     .set({ 
@@ -177,6 +206,7 @@ export async function markStepFailed(stepId: number, notes?: string) {
 }
 
 export async function markStepReverted(stepId: number, reason?: string) {
+  await assertEligibleForNewAction(stepId);
   const [step] = await db
     .update(customerSteps)
     .set({ 
@@ -201,7 +231,8 @@ export async function startOverCustomerSteps(
   const steps = await db.query.customerSteps.findMany({
     where: and(
       eq(customerSteps.releaseId, releaseId),
-      eq(customerSteps.customerId, customerId)
+      eq(customerSteps.customerId, customerId),
+      eq(customerSteps.isEligible, true)
     ),
   });
 
@@ -233,6 +264,7 @@ export async function startOverCustomerSteps(
 }
 
 export async function skipStep(stepId: number, reason: string) {
+  await assertEligibleForNewAction(stepId);
   const [step] = await db
     .update(customerSteps)
     .set({ 
@@ -253,9 +285,10 @@ export async function bulkMarkDone(stepIds: number[]) {
 }
 
 export async function resetToTemplate(stepId: number) {
+  await assertEligibleForNewAction(stepId);
   const step = await db.query.customerSteps.findFirst({
     where: eq(customerSteps.id, stepId),
-    with: { template: true },
+    with: { template: templateScopeRelation },
   });
   
   if (!step?.template) throw new Error('No template found');
@@ -316,7 +349,7 @@ export async function getStepWithDetails(stepId: number) {
       customer: {
         with: { cluster: true },
       },
-      template: true,
+      template: templateScopeRelation,
     },
   });
 }
@@ -328,7 +361,7 @@ export async function getReleaseStepsGroupedByCluster(releaseId: number) {
       customer: {
         with: { cluster: true },
       },
-      template: true,
+      template: templateScopeRelation,
     },
     orderBy: [customerSteps.category, asc(customerSteps.orderIndex)],
   });
@@ -373,7 +406,7 @@ export async function getReleaseStepsByCustomer(releaseId: number) {
       customer: {
         with: { cluster: true },
       },
-      template: true,
+      template: templateScopeRelation,
     },
     orderBy: [customerSteps.category, asc(customerSteps.orderIndex)],
   });
@@ -398,7 +431,10 @@ export async function getReleaseStepsByCustomer(releaseId: number) {
 
 export async function getStepStats(releaseId: number) {
   const allSteps = await db.query.customerSteps.findMany({
-    where: eq(customerSteps.releaseId, releaseId),
+    where: and(
+      eq(customerSteps.releaseId, releaseId),
+      eq(customerSteps.isEligible, true)
+    ),
   });
 
   const total = allSteps.length;
@@ -431,10 +467,11 @@ export async function getCustomerRunPlan(releaseId: number, customerId: number) 
   const steps = await db.query.customerSteps.findMany({
     where: and(
       eq(customerSteps.releaseId, releaseId),
-      eq(customerSteps.customerId, customerId)
+      eq(customerSteps.customerId, customerId),
+      eq(customerSteps.isEligible, true)
     ),
     orderBy: [customerSteps.category, asc(customerSteps.orderIndex)],
-    with: { template: true },
+    with: { template: templateScopeRelation },
   });
 
   const executionConfig = await db.query.customerExecutionConfigs.findFirst({

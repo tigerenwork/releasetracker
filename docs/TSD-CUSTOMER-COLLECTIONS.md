@@ -62,3 +62,17 @@ All call `revalidatePath('/customers')` after mutation.
 - No changes to `activateRelease` / `addCustomersToRelease` — collections
   resolve to plain customer ID arrays on the client.
 - Inactive customers keep their join rows but are filtered at read time.
+
+## Template Scope Extension
+
+`step_template_collections` links `step_templates` to `customer_collections` with
+composite primary key `(template_id, collection_id)`. Multiple associations use
+OR semantics; zero associations means all enrolled customers.
+
+`customer_steps.is_eligible` stores the calculated eligibility snapshot for each
+instantiated customer/template row. Eligibility is calculated on activation,
+customer enrollment, template propagation, and explicit template-scope edits;
+collection membership edits do not recalculate existing releases.
+
+See `docs/TSD-STEP-COLLECTION-SCOPING.md` for execution guards, UI behavior, and
+migration details.

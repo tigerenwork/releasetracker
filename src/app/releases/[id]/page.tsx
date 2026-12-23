@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
-import { getReleaseById } from '@/lib/actions/releases';
+import { getReleaseById, getReleaseEnrollments } from '@/lib/actions/releases';
 import { getReleaseStepsGroupedByCluster, getStepStats } from '@/lib/actions/customer-steps';
 import { listCustomers } from '@/lib/actions/customers';
 import { listCollections } from '@/lib/actions/customer-collections';
@@ -61,6 +61,7 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
   const stats = hasMatrix
     ? await getStepStats(releaseId)
     : { total: 0, done: 0, skipped: 0, pending: 0, reverted: 0, percentage: 0 };
+  const enrollments = hasMatrix ? await getReleaseEnrollments(releaseId) : [];
 
   const [allCustomers, collections] = await Promise.all([
     listCustomers(),
@@ -78,24 +79,35 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
 
   type StepsByCluster = Awaited<ReturnType<typeof getReleaseStepsGroupedByCluster>>;
 
-  // Get customer IDs already in this release
-  const existingCustomerIds = Object.values(stepsByCluster as StepsByCluster).flatMap((clusterData) =>
-    Object.values(clusterData.customers).map(
-      (c) => c.customer.id
-    )
-  );
+  const existingCustomerIds = enrollments.map((row) => row.customerId);
 
-  // Enrolled customers for the auto-run controls (id/name/namespace/cluster only)
-  const autoRunCustomers = hasMatrix
-    ? Object.values(stepsByCluster as StepsByCluster).flatMap((clusterData) =>
-        Object.values(clusterData.customers).map((c) => ({
-          id: c.customer.id,
-          name: c.customer.name,
-          namespace: c.customer.namespace,
-          clusterName: clusterData.cluster?.name ?? null,
-        }))
-      )
-    : [];
+  const eligibleCounts = new Map<number, number>();
+  if (hasMatrix) {
+    for (const clusterData of Object.values(stepsByCluster as StepsByCluster)) {
+      for (const customerData of Object.values(clusterData.customers)) {
+        eligibleCounts.set(
+          customerData.customer.id,
+          customerData.steps.filter((step) => step.isEligible).length
+        );
+      }
+    }
+  }
+
+  const autoRunCustomers = enrollments.map((row) => ({
+    id: row.customer.id,
+    name: row.customer.name,
+    namespace: row.customer.namespace,
+    clusterName: row.customer.cluster?.name ?? null,
+    eligibleStepCount: eligibleCounts.get(row.customerId) ?? 0,
+  }));
+
+  const collectionScopeOptions = collectionOptions.map((collection) => ({
+    id: collection.id,
+    name: collection.name,
+    customerIds: collection.customerIds,
+    customerCount: collection.customerIds.length,
+    isActive: true,
+  }));
 
   return (
     <div className="space-y-6">
@@ -200,7 +212,7 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
           <CardContent>
             {release.status === 'active' && (
               <p className="text-sm text-slate-500 mb-4">
-                Steps added here will be propagated to all enrolled customers as pending steps.
+                Steps are propagated to all enrolled customers; collection scope controls which steps are eligible.
               </p>
             )}
             <div className="grid grid-cols-2 gap-4">
@@ -239,6 +251,7 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
               stepsByCluster={stepsByCluster} 
               category="deploy"
               releaseId={releaseId}
+              collectionOptions={collectionScopeOptions}
               readOnly={release.status === 'archived'}
             />
           </div>
@@ -249,6 +262,7 @@ export default async function ReleaseDetailPage({ params }: ReleaseDetailPagePro
               stepsByCluster={stepsByCluster} 
               category="verify"
               releaseId={releaseId}
+              collectionOptions={collectionScopeOptions}
               readOnly={release.status === 'archived'}
             />
           </div>

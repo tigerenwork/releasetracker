@@ -23,6 +23,10 @@ import {
 import { Checkbox } from '@/components/ui/checkbox';
 import { ConfigMapContentEditor } from '@/components/steps/configmap-content-editor';
 import type { StepType } from '@/lib/db/schema';
+import {
+  CollectionScopeSelect,
+  type ScopeCollectionOption,
+} from '@/components/steps/collection-scope-select';
 
 const STEP_TYPE_OPTIONS: { value: StepType; label: string }[] = [
   { value: 'bash', label: 'Bash Script' },
@@ -47,6 +51,7 @@ interface AddCustomStepDialogProps {
   customerName: string;
   category: 'deploy' | 'verify';
   existingSteps: ExistingStep[];
+  collectionOptions?: ScopeCollectionOption[];
   isOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   onAdd: (data: {
@@ -56,6 +61,7 @@ interface AddCustomStepDialogProps {
     content: string;
     orderIndex: number;
     addToTemplate: boolean;
+    collectionIds?: number[];
   }) => Promise<void>;
 }
 
@@ -65,6 +71,7 @@ export function AddCustomStepDialog({
   customerName,
   category,
   existingSteps,
+  collectionOptions = [],
   isOpen: controlledIsOpen,
   onOpenChange: controlledOnOpenChange,
   onAdd,
@@ -75,6 +82,7 @@ export function AddCustomStepDialog({
   const [content, setContent] = useState('');
   const [insertAfterId, setInsertAfterId] = useState<string>('__start__');
   const [addToTemplate, setAddToTemplate] = useState(false);
+  const [collectionIds, setCollectionIds] = useState<number[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isControlled = controlledIsOpen !== undefined;
@@ -113,6 +121,7 @@ export function AddCustomStepDialog({
       content: content.trim(),
       orderIndex,
       addToTemplate,
+      collectionIds: addToTemplate ? collectionIds : undefined,
     });
 
     // Reset form
@@ -121,6 +130,7 @@ export function AddCustomStepDialog({
     setContent('');
     setInsertAfterId('');
     setAddToTemplate(false);
+    setCollectionIds([]);
     setIsSubmitting(false);
     setOpenState(false);
   };
@@ -217,13 +227,21 @@ export function AddCustomStepDialog({
                 htmlFor="addToTemplate"
                 className="text-sm font-medium cursor-pointer"
               >
-                Add to template (apply to all customers)
+                Add to template
               </Label>
               <p className="text-sm text-slate-500">
-                If checked, this step will be added to the release template and all customers will receive it.
+                Creates a template for enrolled customers; collection scope controls which steps are eligible.
               </p>
             </div>
           </div>
+
+          {addToTemplate && (
+            <CollectionScopeSelect
+              collections={collectionOptions}
+              value={collectionIds}
+              onChange={setCollectionIds}
+            />
+          )}
 
           <div className="flex justify-end gap-3">
             <Button

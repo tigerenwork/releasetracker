@@ -169,6 +169,7 @@ const CREATE_TABLES_SQL = `
     checklist_state TEXT,
     is_custom INTEGER DEFAULT 0,
     is_overridden INTEGER DEFAULT 0,
+    is_eligible INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER DEFAULT (unixepoch() * 1000),
     updated_at INTEGER DEFAULT (unixepoch() * 1000),
     FOREIGN KEY (release_id) REFERENCES releases(id) ON DELETE CASCADE,
@@ -212,6 +213,16 @@ const CREATE_TABLES_SQL = `
   );
 
   CREATE INDEX IF NOT EXISTS idx_collection_customers_collection ON collection_customers(collection_id);
+
+  CREATE TABLE IF NOT EXISTS step_template_collections (
+    template_id INTEGER NOT NULL,
+    collection_id INTEGER NOT NULL,
+    PRIMARY KEY (template_id, collection_id),
+    FOREIGN KEY (template_id) REFERENCES step_templates(id) ON DELETE CASCADE,
+    FOREIGN KEY (collection_id) REFERENCES customer_collections(id) ON DELETE RESTRICT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_step_template_collections_collection ON step_template_collections(collection_id);
 
   CREATE TABLE IF NOT EXISTS customer_execution_configs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -366,6 +377,7 @@ const CUSTOMER_STEPS_DDL = `
     checklist_state TEXT,
     is_custom INTEGER DEFAULT 0,
     is_overridden INTEGER DEFAULT 0,
+    is_eligible INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER DEFAULT (unixepoch() * 1000),
     updated_at INTEGER DEFAULT (unixepoch() * 1000),
     FOREIGN KEY (release_id) REFERENCES releases(id) ON DELETE CASCADE,
@@ -429,7 +441,7 @@ const STEP_TEMPLATES_COLS =
 const STEP_TEMPLATES_SELECT_COLS =
   "id, release_id, name, category, type, content, order_index, description, NULLIF(execution_config, 'execution_config'), created_at";
 const CUSTOMER_STEPS_COLS =
-  'id, release_id, customer_id, template_id, name, category, type, content, order_index, status, executed_at, executed_by, skip_reason, notes, is_custom, is_overridden, created_at, updated_at';
+  'id, release_id, customer_id, template_id, name, category, type, content, order_index, status, executed_at, executed_by, skip_reason, notes, is_custom, is_overridden, is_eligible, created_at, updated_at';
 const STEP_EXECUTIONS_COLS =
   'id, step_id, customer_id, release_id, type, status, request, exit_code, stdout, stderr, sql_result, rest_result, script_result, started_at, completed_at, duration, created_at';
 
@@ -474,6 +486,11 @@ function migrateSqlite(client: Database.Database) {
   const customerColumns = client.prepare('PRAGMA table_info(customers)').all() as { name: string }[];
   if (!customerColumns.some((c) => c.name === 'website_url')) {
     client.exec('ALTER TABLE customers ADD COLUMN website_url TEXT');
+  }
+
+  const stepColumns = client.prepare('PRAGMA table_info(customer_steps)').all() as { name: string }[];
+  if (!stepColumns.some((c) => c.name === 'is_eligible')) {
+    client.exec('ALTER TABLE customer_steps ADD COLUMN is_eligible INTEGER NOT NULL DEFAULT 1');
   }
 
   // 5. Seed history from last-edit cache (idempotent; only when no history yet)
@@ -534,6 +551,11 @@ async function migrateTurso(client: ReturnType<typeof createClient>) {
   const customerColumns = await client.execute('PRAGMA table_info(customers)');
   if (!customerColumns.rows.some((c) => c.name === 'website_url')) {
     await client.execute('ALTER TABLE customers ADD COLUMN website_url TEXT');
+  }
+
+  const stepColumns = await client.execute('PRAGMA table_info(customer_steps)');
+  if (!stepColumns.rows.some((c) => c.name === 'is_eligible')) {
+    await client.execute('ALTER TABLE customer_steps ADD COLUMN is_eligible INTEGER NOT NULL DEFAULT 1');
   }
 
   // 5. Seed history from last-edit cache (idempotent)

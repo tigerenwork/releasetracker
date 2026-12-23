@@ -38,6 +38,7 @@ interface AutoRunCustomer {
   name: string;
   namespace?: string | null;
   clusterName?: string | null;
+  eligibleStepCount?: number;
 }
 
 interface AutoRunControlsProps {
@@ -94,9 +95,15 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
     if (Number.isFinite(saved) && saved >= 1) setConcurrency(Math.min(saved, 10));
   }, []);
 
-  // Default selection = all enrolled customers, re-applied each time the dialog opens
+  const selectableCustomers = customers.filter((c) => (c.eligibleStepCount ?? 1) > 0);
+
+  // Default selection = customers with eligible steps, re-applied each time the dialog opens
   useEffect(() => {
-    if (dialogOpen) setSelected(new Set(customers.map((c) => c.id)));
+    if (dialogOpen) {
+      setSelected(new Set(customers
+        .filter((customer) => (customer.eligibleStepCount ?? 1) > 0)
+        .map((customer) => customer.id)));
+    }
   }, [dialogOpen, customers]);
 
   // The runner mutates steps itself; soft-refresh the matrix as steps settle,
@@ -154,6 +161,10 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
     for (const id of customerIds) {
       try {
         const plan = await getCustomerRunPlan(releaseId, id);
+        if (plan.steps.length === 0) {
+          patchState(id, { status: 'done', executed: 0, total: 0, error: undefined, pauseReason: undefined });
+          continue;
+        }
         plans.push(plan);
         patchState(id, { status: 'queued', executed: 0, total: runnableCount(plan), error: undefined, pauseReason: undefined });
       } catch (err) {
@@ -179,6 +190,7 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
   // run it on its own, outside the pool.
   const rerunCustomer = async (customerId: number) => {
     if (statuses[customerId]?.status === 'running' || statuses[customerId]?.status === 'queued') return;
+    if ((customers.find((c) => c.id === customerId)?.eligibleStepCount ?? 1) === 0) return;
     // Reuse the pool's cancel flag while a pool run is active; otherwise start fresh
     if (!running) controlRef.current = { cancelled: false };
     try {
@@ -204,18 +216,19 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
     });
   };
 
-  const allSelected = customers.length > 0 && customers.every((c) => selected.has(c.id));
-  const someSelected = customers.some((c) => selected.has(c.id));
+  const allSelected = selectableCustomers.length > 0 && selectableCustomers.every((c) => selected.has(c.id));
+  const someSelected = selectableCustomers.some((c) => selected.has(c.id));
 
   const selectAll = (checked: boolean) =>
-    setSelected(checked ? new Set(customers.map((c) => c.id)) : new Set());
+    setSelected(checked ? new Set(selectableCustomers.map((c) => c.id)) : new Set());
 
   const invertSelected = () =>
-    setSelected(new Set(customers.filter((c) => !selected.has(c.id)).map((c) => c.id)));
+    setSelected(new Set(selectableCustomers.filter((c) => !selected.has(c.id)).map((c) => c.id)));
 
   // Single-customer run (matrix header button or the dialog's per-row play):
   // joins the active pool run alongside it, or starts a fresh run otherwise
   const startCustomerRun = (customerId: number) => {
+    if ((customers.find((c) => c.id === customerId)?.eligibleStepCount ?? 1) === 0) return;
     const st = statuses[customerId]?.status;
     if (st === 'running' || st === 'queued') return;
     if (running) {
@@ -307,6 +320,7 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
                         <Checkbox
                           id={`auto-run-customer-${c.id}`}
                           checked={selected.has(c.id)}
+                          disabled={(c.eligibleStepCount ?? 1) === 0}
                           onCheckedChange={(checked) => toggleSelected(c.id, checked === true)}
                         />
                         <label htmlFor={`auto-run-customer-${c.id}`} className="flex-1 text-sm cursor-pointer">
@@ -317,11 +331,15 @@ export function AutoRunControls({ releaseId, customers }: AutoRunControlsProps) 
                             </span>
                           )}
                         </label>
+                        {(c.eligibleStepCount ?? 1) === 0 && (
+                          <span className="text-xs text-slate-400">No eligible steps</span>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7"
                           title="Run only this customer"
+                          disabled={(c.eligibleStepCount ?? 1) === 0}
                           onClick={() => {
                             setDialogOpen(false);
                             startCustomerRun(c.id);

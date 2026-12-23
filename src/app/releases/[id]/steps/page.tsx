@@ -33,6 +33,10 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ConfigMapContentEditor } from '@/components/steps/configmap-content-editor';
+import {
+  CollectionScopeSelect,
+  type ScopeCollectionOption,
+} from '@/components/steps/collection-scope-select';
 import type { StepExecutionConfig } from '@/lib/db/schema';
 
 interface Step {
@@ -44,6 +48,10 @@ interface Step {
   orderIndex: number;
   description?: string;
   executionConfig?: StepExecutionConfig | null;
+  collectionScopes?: Array<{
+    collectionId: number;
+    collection: { id: number; name: string; isActive: boolean | null };
+  }>;
 }
 
 // Step types whose auto-run target is a pod (+ optional container)
@@ -179,6 +187,7 @@ export default function StepsPage({ params }: PageProps) {
   const [release, setRelease] = useState<{ name: string } | null>(null);
   const [deploySteps, setDeploySteps] = useState<Step[]>([]);
   const [verifySteps, setVerifySteps] = useState<Step[]>([]);
+  const [collections, setCollections] = useState<ScopeCollectionOption[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -194,6 +203,7 @@ export default function StepsPage({ params }: PageProps) {
       if (!response.ok) throw new Error('Failed to load');
       const data = await response.json();
       setRelease(data);
+      setCollections(data.collections ?? []);
       setDeploySteps(data.templates.filter((s: Step) => s.category === 'deploy').sort((a: Step, b: Step) => a.orderIndex - b.orderIndex));
       setVerifySteps(data.templates.filter((s: Step) => s.category === 'verify').sort((a: Step, b: Step) => a.orderIndex - b.orderIndex));
     } catch (error) {
@@ -235,6 +245,7 @@ export default function StepsPage({ params }: PageProps) {
             steps={deploySteps} 
             category="deploy" 
             releaseId={parseInt(releaseId)}
+            collections={collections}
             onUpdate={() => loadData(releaseId)}
           />
         </TabsContent>
@@ -244,6 +255,7 @@ export default function StepsPage({ params }: PageProps) {
             steps={verifySteps} 
             category="verify" 
             releaseId={parseInt(releaseId)}
+            collections={collections}
             onUpdate={() => loadData(releaseId)}
           />
         </TabsContent>
@@ -256,15 +268,17 @@ interface StepListProps {
   steps: Step[];
   category: 'deploy' | 'verify';
   releaseId: number;
+  collections: ScopeCollectionOption[];
   onUpdate: () => void;
 }
 
-function StepList({ steps, category, releaseId, onUpdate }: StepListProps) {
+function StepList({ steps, category, releaseId, collections, onUpdate }: StepListProps) {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [localSteps, setLocalSteps] = useState<Step[]>(steps);
   const [isReordering, setIsReordering] = useState(false);
   const [addType, setAddType] = useState('bash');
   const [addContent, setAddContent] = useState('');
+  const [addCollectionIds, setAddCollectionIds] = useState<number[]>([]);
 
   useEffect(() => {
     setLocalSteps(steps);
@@ -291,13 +305,18 @@ function StepList({ steps, category, releaseId, onUpdate }: StepListProps) {
           content: formData.get('content'),
           description: formData.get('description'),
           executionConfig: buildExecutionConfig(type, formData),
+          collectionIds: addCollectionIds,
         }),
       });
       if (response.ok) {
         setIsDialogOpen(false);
         setAddType('bash');
         setAddContent('');
+        setAddCollectionIds([]);
         onUpdate();
+      } else {
+        const error = await response.json().catch(() => null);
+        alert(error?.error || 'Failed to add step');
       }
     } catch (error) {
       console.error(error);
@@ -357,7 +376,10 @@ function StepList({ steps, category, releaseId, onUpdate }: StepListProps) {
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle className="capitalize">{category} Steps</CardTitle>
-        <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+        <Dialog open={isDialogOpen} onOpenChange={(open) => {
+          setIsDialogOpen(open);
+          if (open) setAddCollectionIds([]);
+        }}>
           <DialogTrigger asChild>
             <Button size="sm">
               <Plus className="w-4 h-4 mr-2" />
@@ -402,6 +424,11 @@ function StepList({ steps, category, releaseId, onUpdate }: StepListProps) {
                 <label className="text-sm font-medium">Description</label>
                 <input name="description" className="w-full p-2 border rounded" />
               </div>
+              <CollectionScopeSelect
+                collections={collections}
+                value={addCollectionIds}
+                onChange={setAddCollectionIds}
+              />
               <AutomationTargetFields type={addType} />
               <Button type="submit">Add Step</Button>
             </form>
@@ -429,6 +456,7 @@ function StepList({ steps, category, releaseId, onUpdate }: StepListProps) {
                     index={index}
                     onDelete={() => handleDeleteStep(step.id)}
                     onUpdate={onUpdate}
+                    collections={collections}
                   />
                 ))}
               </div>
@@ -445,12 +473,16 @@ interface SortableStepItemProps {
   index: number;
   onDelete: () => void;
   onUpdate: () => void;
+  collections: ScopeCollectionOption[];
 }
 
-function SortableStepItem({ step, index, onDelete, onUpdate }: SortableStepItemProps) {
+function SortableStepItem({ step, index, onDelete, onUpdate, collections }: SortableStepItemProps) {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [editType, setEditType] = useState(step.type);
   const [editContent, setEditContent] = useState(step.content);
+  const [editCollectionIds, setEditCollectionIds] = useState<number[]>(
+    (step.collectionScopes ?? []).map((scope) => scope.collectionId)
+  );
   const {
     attributes,
     listeners,
@@ -459,6 +491,19 @@ function SortableStepItem({ step, index, onDelete, onUpdate }: SortableStepItemP
     transition,
     isDragging,
   } = useSortable({ id: step.id });
+
+  const scopeOptions = [...collections];
+  for (const scope of step.collectionScopes ?? []) {
+    if (!scopeOptions.some((collection) => collection.id === scope.collectionId)) {
+      scopeOptions.push({
+        id: scope.collectionId,
+        name: scope.collection.name,
+        customerIds: [],
+        customerCount: 0,
+        isActive: scope.collection.isActive,
+      });
+    }
+  }
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -478,11 +523,15 @@ function SortableStepItem({ step, index, onDelete, onUpdate }: SortableStepItemP
           content: formData.get('content'),
           description: formData.get('description'),
           executionConfig: buildExecutionConfig(type, formData),
+          collectionIds: editCollectionIds,
         }),
       });
       if (response.ok) {
         setIsEditOpen(false);
         onUpdate();
+      } else {
+        const error = await response.json().catch(() => null);
+        alert(error?.error || 'Failed to update step');
       }
     } catch (error) {
       console.error(error);
@@ -512,12 +561,28 @@ function SortableStepItem({ step, index, onDelete, onUpdate }: SortableStepItemP
           <Badge variant="outline" className="text-xs capitalize">
             {step.type}
           </Badge>
+          {step.collectionScopes && step.collectionScopes.length > 0 ? (
+            step.collectionScopes.map((scope) => (
+              <Badge key={scope.collectionId} variant="secondary" className="text-xs">
+                {scope.collection.name}{scope.collection.isActive === false ? ' (inactive)' : ''}
+              </Badge>
+            ))
+          ) : (
+            <Badge variant="secondary" className="text-xs">All customers</Badge>
+          )}
         </div>
         {step.description && (
           <p className="text-sm text-slate-500">{step.description}</p>
         )}
       </div>
-      <Dialog open={isEditOpen} onOpenChange={setIsEditOpen}>
+      <Dialog open={isEditOpen} onOpenChange={(open) => {
+        setIsEditOpen(open);
+        if (open) {
+          setEditCollectionIds((step.collectionScopes ?? []).map((scope) => scope.collectionId));
+          setEditType(step.type);
+          setEditContent(step.content);
+        }
+      }}>
         <DialogTrigger asChild>
           <Button variant="ghost" size="icon" className="h-8 w-8">
             <Pencil className="w-4 h-4" />
@@ -561,6 +626,11 @@ function SortableStepItem({ step, index, onDelete, onUpdate }: SortableStepItemP
               <label className="text-sm font-medium">Description</label>
               <input name="description" defaultValue={step.description ?? ''} className="w-full p-2 border rounded" />
             </div>
+            <CollectionScopeSelect
+              collections={scopeOptions}
+              value={editCollectionIds}
+              onChange={setEditCollectionIds}
+            />
             <AutomationTargetFields type={editType} config={step.executionConfig} />
             <Button type="submit">Save Changes</Button>
           </form>

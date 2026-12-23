@@ -28,6 +28,7 @@ import {
   type DeployStatus,
 } from '@/lib/jenkins/browser';
 import { JenkinsPodsPanel } from '@/components/executors/jenkins-pods-panel';
+import { assertCustomerStepEligible } from '@/lib/actions/customer-steps';
 
 interface JenkinsExecutorProps {
   customerStepId: number;
@@ -153,6 +154,7 @@ export function JenkinsExecutor({ customerStepId, customerId, namespace, kubeCon
     setStatus(null);
 
     try {
+      await assertCustomerStepEligible(customerStepId);
       const triggered = await triggerJenkinsBuild(mappingRef.current, service, branch);
       const { executionId } = await recordJenkinsDeploy({
         customerStepId,
