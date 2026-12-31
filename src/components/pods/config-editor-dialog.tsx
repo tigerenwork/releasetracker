@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -24,7 +24,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Settings2, Loader2, Trash2, ChevronLeft, Plus } from 'lucide-react';
+import { Settings2, Loader2, Trash2, ChevronLeft, Plus, GitCompareArrows } from 'lucide-react';
 import {
   agentBridge,
   supportsConfigEdit,
@@ -40,7 +40,22 @@ import {
   getLastConfigMapEdit,
 } from '@/lib/actions/config-map-edits';
 import { beforeValuesFromData } from '@/lib/configmap-content';
+import {
+  applyPatch,
+  compareConfig,
+  diffConfig,
+  findConflicts,
+  maskValue,
+  tenantTokens,
+} from '@/lib/config-compare';
 import { ConfigMapHistoryPanel } from '@/components/pods/config-map-history-panel';
+import { ConfigCompareView } from '@/components/pods/config-compare-view';
+import {
+  ConfigReferencePicker,
+  readReferenceData,
+  type CompareTenant,
+  type ConfigReference,
+} from '@/components/pods/config-reference-picker';
 
 interface ConfigEditorDialogProps {
   kubeContext?: string;
@@ -57,7 +72,10 @@ type LastEdit = {
   deletedKeys: number;
 };
 
-type Phase = 'describe' | 'list' | 'editor';
+type Phase = 'describe' | 'list' | 'editor' | 'pick-reference' | 'compare';
+
+/** A key someone else changed on the cluster while it was being edited here */
+type Conflict = { key: string; current: string | undefined };
 
 // ConfigMap data keys — the agent enforces the same allowlist
 const KEY_RE = /^[-._a-zA-Z0-9]+$/;
@@ -94,6 +112,18 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
   const [lastEdit, setLastEdit] = useState<LastEdit | null>(null);
   const [newKey, setNewKey] = useState('');
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  // Bumped whenever the ConfigMap being shown changes, so late reads are dropped
+  const loadSeq = useRef(0);
+
+  // compare state — kept while switching between editor and compare
+  const [reference, setReference] = useState<ConfigReference | null>(null);
+  const [targetTenant, setTargetTenant] = useState<CompareTenant | null>(null);
+  const [chooseServiceOf, setChooseServiceOf] = useState<CompareTenant | undefined>();
+  const [reloading, setReloading] = useState(false);
+  const [conflicts, setConflicts] = useState<Conflict[]>([]);
+  const [discardAction, setDiscardAction] = useState<'close' | 'list' | null>(null);
+  // Refreshing the pod list unmounts this dialog, so it waits until closing
+  const refreshOnClose = useRef(false);
 
   // save flow
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -102,19 +132,21 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   // Diff pristine vs edited keys → { set, delete }
-  const diff = useMemo((): ConfigPatch => {
-    const set: Record<string, string> = {};
-    const del: string[] = [];
-    if (pristine) {
-      for (const [key, value] of Object.entries(values)) {
-        if (!(key in pristine) || pristine[key] !== value) set[key] = value;
-      }
-      for (const key of Object.keys(pristine)) {
-        if (!(key in values)) del.push(key);
-      }
-    }
-    return { set, delete: del };
-  }, [pristine, values]);
+  const diff = useMemo(
+    (): ConfigPatch => (pristine ? diffConfig(pristine, values) : { set: {}, delete: [] }),
+    [pristine, values]
+  );
+
+  // Staged keys still holding a risky value copied from the reference tenant
+  const copiedForReview = useMemo(() => {
+    if (!reference || !targetTenant || !pristine) return [];
+    return compareConfig(reference.data, pristine, {
+      reference: tenantTokens(reference.tenant),
+      target: tenantTokens(targetTenant),
+    })
+      .filter((row) => row.reviewReasons.length > 0 && diff.set[row.key] === row.reference)
+      .map((row) => row.key);
+  }, [reference, targetTenant, pristine, diff]);
 
   if (!mounted) return null;
 
@@ -131,7 +163,18 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
     releaseId: 0,
   });
 
+  const clearCompare = () => {
+    setReference(null);
+    setTargetTenant(null);
+    setChooseServiceOf(undefined);
+    setConflicts([]);
+  };
+
   const reset = () => {
+    loadSeq.current++;
+    clearCompare();
+    setReloading(false);
+    setDiscardAction(null);
     setPhase('describe');
     setError(null);
     setSupported(null);
@@ -171,13 +214,54 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
     }
   };
 
+  const closeDialog = () => {
+    setOpen(false);
+    reset();
+    if (refreshOnClose.current) {
+      refreshOnClose.current = false;
+      onSaved?.();
+    }
+  };
+
   const handleOpenChange = (next: boolean) => {
-    setOpen(next);
-    if (next) describe();
+    if (!next && saving) return;
+    if (!next && hasChanges) {
+      setDiscardAction('close');
+      return;
+    }
+    if (!next) {
+      closeDialog();
+      return;
+    }
+    setOpen(true);
+    describe();
+  };
+
+  const showList = () => {
+    loadSeq.current++;
+    clearCompare();
+    setPhase('list');
+    setSelected(null);
+    setPristine(null);
+    setValues({});
+    setError(null);
+    setSaveMessage(null);
+  };
+
+  const discardChanges = () => {
+    const action = discardAction;
+    setDiscardAction(null);
+    if (action === 'list') {
+      showList();
+    } else {
+      closeDialog();
+    }
   };
 
   const selectConfigMap = async (cm: ConfigMapRef) => {
     if (!agentBridge) return;
+    const seq = ++loadSeq.current;
+    clearCompare();
     setSelected(cm);
     setPhase('editor');
     setLoadingKeys(true);
@@ -190,6 +274,7 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
 
     try {
       const res = await agentBridge.configGet(bridgeContext(), cm.name);
+      if (seq !== loadSeq.current) return;
       if (!res.success) {
         setError(res.error?.message || 'Failed to read ConfigMap');
         return;
@@ -199,21 +284,21 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
       setValues({ ...data });
       setTruncated(!!res.config?.truncated);
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError(err instanceof Error ? err.message : 'Failed to read ConfigMap');
     } finally {
-      setLoadingKeys(false);
+      if (seq === loadSeq.current) setLoadingKeys(false);
     }
 
     // Last-edit record is best-effort context, not required for editing
     try {
       const edit = await getLastConfigMapEdit(kubeContext ?? '', namespace, cm.name);
-      setLastEdit(edit);
+      if (seq === loadSeq.current) setLastEdit(edit);
     } catch {
       // ignore — the editor still works without it
     }
   };
 
-  // Diff pristine vs edited keys → { set, delete }
   const changedKeys = Object.keys(diff.set).sort();
   const deletedKeys = [...diff.delete].sort();
   const hasChanges = changedKeys.length > 0 || deletedKeys.length > 0;
@@ -225,6 +310,55 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
     setNewKey('');
   };
 
+  /** Read the target's current data. Throws rather than returning partial data. */
+  const readTarget = async (name: string) => {
+    if (!agentBridge) throw new Error('Agent extension not available');
+    const res = await agentBridge.configGet(bridgeContext(), name);
+    if (!res.success) throw new Error(res.error?.message || 'Failed to read ConfigMap');
+    if (res.config?.truncated) throw new Error('ConfigMap is now too large to edit (over 1 MiB)');
+    return res.config?.data ?? {};
+  };
+
+  /** Adopt newer cluster data while keeping the unsaved edits on top of it */
+  const rebase = (fresh: Record<string, string>, patch: ConfigPatch) => {
+    setPristine(fresh);
+    setValues(applyPatch(fresh, patch));
+  };
+
+  const toConflicts = (keys: string[], fresh: Record<string, string>): Conflict[] =>
+    keys.map((key) => ({ key, current: key in fresh ? fresh[key] : undefined }));
+
+  const reloadComparison = async () => {
+    if (!selected || !pristine || !reference) return;
+    const seq = loadSeq.current;
+    const current = reference;
+    setReloading(true);
+    setError(null);
+    setSaveMessage(null);
+    try {
+      const [fresh, data] = await Promise.all([
+        readTarget(selected.name),
+        readReferenceData(current.tenant, current.configMapName),
+      ]);
+      if (seq !== loadSeq.current) return;
+      setConflicts(toConflicts(findConflicts(pristine, fresh, diff), fresh));
+      rebase(fresh, diff);
+      setReference({ ...current, data });
+    } catch (err) {
+      if (seq !== loadSeq.current) return;
+      setError(err instanceof Error ? err.message : 'Failed to reload');
+    } finally {
+      if (seq === loadSeq.current) setReloading(false);
+    }
+  };
+
+  const openPicker = (serviceOf?: CompareTenant) => {
+    setChooseServiceOf(serviceOf);
+    setError(null);
+    setSaveMessage(null);
+    setPhase('pick-reference');
+  };
+
   const openConfirm = () => {
     // envFrom/volume consumers don't see the change until pods are recreated
     setRolloutRestart(
@@ -234,12 +368,24 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
   };
 
   const handleSave = async () => {
-    if (!agentBridge || !selected || !hasChanges) return;
+    if (!agentBridge || !selected || !pristine || !hasChanges) return;
     setSaving(true);
     setError(null);
     setSaveMessage(null);
+    setConflicts([]);
 
     try {
+      // The dialog may have been open for a while: don't overwrite a key that
+      // someone else changed in the meantime
+      const fresh = await readTarget(selected.name);
+      const conflictKeys = findConflicts(pristine, fresh, diff);
+      if (conflictKeys.length > 0) {
+        setConflicts(toConflicts(conflictKeys, fresh));
+        rebase(fresh, diff);
+        setConfirmOpen(false);
+        return;
+      }
+
       const applyRes = await agentBridge.configApply(bridgeContext(), selected.name, diff);
       if (!applyRes.success) {
         setError(applyRes.error?.message || 'Failed to apply ConfigMap changes');
@@ -270,7 +416,7 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
           configMapName: selected.name,
           deploymentName,
           patch: diff,
-          before: pristine ? beforeValuesFromData(pristine, diff) : undefined,
+          before: beforeValuesFromData(fresh, diff),
           rolloutRestart: restarted,
           source: 'pods-ui',
         });
@@ -295,9 +441,11 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
           (restarted ? ` — rollout restart of ${deploymentName} triggered` : '')
       );
       // The applied state becomes the new pristine copy for further edits
-      setPristine({ ...values });
+      const saved = applyPatch(fresh, diff);
+      setPristine(saved);
+      setValues({ ...saved });
       setConfirmOpen(false);
-      onSaved?.();
+      refreshOnClose.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to apply ConfigMap changes');
     } finally {
@@ -306,6 +454,24 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
   };
 
   const readOnly = truncated;
+  const comparing = phase === 'compare' && !!reference && !!targetTenant && !!pristine;
+
+  const conflictBanner = conflicts.length > 0 && (
+    <div className="space-y-1 rounded-md bg-amber-50 p-3 text-sm text-amber-800">
+      <p>
+        {conflicts.length === 1 ? 'A key you edited was' : 'Keys you edited were'} changed on the
+        cluster after you opened this ConfigMap. Your edits are kept but not saved. Check them,
+        then save again to overwrite.
+      </p>
+      <ul className="space-y-0.5">
+        {conflicts.map(({ key, current }) => (
+          <li key={key} className="break-all font-mono text-xs">
+            {key}: {current === undefined ? 'deleted' : `now ${maskValue(key, current) || '(empty)'}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -326,14 +492,23 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
         </Button>
       </DialogTrigger>
       <DialogContent
-        className="sm:max-w-2xl w-[92vw] max-h-[85vh] overflow-y-auto"
+        className={
+          phase === 'compare'
+            ? 'flex h-[90vh] w-[96vw] flex-col gap-3 overflow-hidden sm:max-w-[96vw] 2xl:max-w-[90rem]'
+            : phase === 'pick-reference'
+              ? 'flex max-h-[85vh] w-[92vw] flex-col overflow-hidden sm:max-w-2xl'
+              : 'sm:max-w-2xl w-[92vw] max-h-[85vh] overflow-y-auto'
+        }
         onClick={(e) => e.stopPropagation()}
       >
         <DialogHeader>
           <DialogTitle className="font-mono text-sm break-all">
-            {deploymentName} <span className="text-slate-400 font-normal">config</span>
+            {deploymentName}{' '}
+            <span className="text-slate-400 font-normal">
+              {phase === 'compare' || phase === 'pick-reference' ? 'config compare' : 'config'}
+            </span>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className={phase === 'compare' ? 'sr-only' : undefined}>
             ConfigMaps consumed by this Deployment in namespace{' '}
             <span className="font-mono">{namespace}</span>
           </DialogDescription>
@@ -382,18 +557,82 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
           </div>
         )}
 
+        {phase === 'pick-reference' && selected && (
+          <ConfigReferencePicker
+            kubeContext={kubeContext ?? ''}
+            namespace={namespace}
+            deploymentName={deploymentName}
+            configMapName={selected.name}
+            chooseServiceOf={chooseServiceOf}
+            onPicked={(picked, target) => {
+              setReference(picked);
+              setTargetTenant(target);
+              setPhase('compare');
+            }}
+            onCancel={() => setPhase(reference ? 'compare' : 'editor')}
+          />
+        )}
+
+        {comparing && selected && (
+          <>
+            {conflictBanner}
+            {saveMessage && (
+              <div className="p-3 bg-emerald-50 text-emerald-700 rounded-md text-sm">
+                {saveMessage}
+              </div>
+            )}
+            <ConfigCompareView
+              // A different reference starts with fresh filters and hidden secrets
+              key={`${reference.tenant.id}/${reference.deploymentName}/${reference.configMapName}`}
+              reference={reference}
+              target={targetTenant}
+              deploymentName={deploymentName}
+              configMapName={selected.name}
+              pristine={pristine}
+              values={values}
+              onValuesChange={setValues}
+              onBack={() => setPhase('editor')}
+              onChangeTenant={() => openPicker()}
+              onChangeService={() => openPicker(reference.tenant)}
+              onReload={reloadComparison}
+              reloading={reloading}
+            />
+            <div className="flex items-center gap-3">
+              <p className="min-w-0 flex-1 text-xs text-slate-500">
+                Compares this ConfigMap only. Env set inline on the Deployment, from Secrets, or
+                from other ConfigMaps is not included.
+              </p>
+              {hasChanges && (
+                <>
+                  <span className="text-sm text-slate-700">
+                    {changedKeys.length + deletedKeys.length} staged for {targetTenant.name}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setValues({ ...pristine });
+                      setConflicts([]);
+                    }}
+                  >
+                    Discard
+                  </Button>
+                </>
+              )}
+              <Button size="sm" onClick={openConfirm} disabled={!hasChanges || saving || reloading}>
+                Save changes
+              </Button>
+            </div>
+          </>
+        )}
+
         {phase === 'editor' && selected && (
           <div className="space-y-3 min-w-0">
             <div className="flex items-center gap-2">
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => {
-                  setPhase('list');
-                  setSelected(null);
-                  setError(null);
-                  setSaveMessage(null);
-                }}
+                onClick={() => (hasChanges ? setDiscardAction('list') : showList())}
               >
                 <ChevronLeft className="h-4 w-4" />
                 All ConfigMaps
@@ -406,7 +645,23 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
                   </Badge>
                 ))}
               </span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-auto"
+                disabled={!pristine || truncated}
+                title={truncated ? 'This ConfigMap is too large to compare' : undefined}
+                onClick={() => {
+                  if (reference) setPhase('compare');
+                  else openPicker();
+                }}
+              >
+                <GitCompareArrows className="h-4 w-4" />
+                {reference ? `Compare with ${reference.tenant.name}` : 'Compare with…'}
+              </Button>
             </div>
+
+            {conflictBanner}
 
             {lastEdit && (
               <p className="text-xs text-slate-500">
@@ -537,7 +792,13 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
               Apply changes to <span className="font-mono">{selected?.name}</span>?
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
-              <div className="space-y-2">
+              <div className="space-y-2 break-words">
+                <p>
+                  Target: {targetTenant && <strong>{targetTenant.name} — </strong>}
+                  <span className="font-mono">
+                    {kubeContext || 'current context'} / {namespace}
+                  </span>
+                </p>
                 <p>
                   {changedKeys.length} key{changedKeys.length === 1 ? '' : 's'} changed
                   {changedKeys.length > 0 && (
@@ -553,9 +814,16 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
                   .
                 </p>
                 <p>
-                  Changes apply per key; concurrent edits to the same key are overwritten.
-                  This affects production.
+                  Changes apply per key. If someone else has changed one of these keys since you
+                  opened it, nothing is saved. This changes the live cluster.
                 </p>
+                {copiedForReview.length > 0 && reference && (
+                  <p className="rounded-md bg-amber-50 p-2 text-amber-800">
+                    Copied unchanged from {reference.tenant.name}, and may point to its data or use
+                    its credentials:{' '}
+                    <span className="break-all font-mono">{copiedForReview.join(', ')}</span>
+                  </p>
+                )}
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -580,6 +848,26 @@ export function ConfigEditorDialog({ kubeContext, namespace, podName, onSaved }:
             >
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Apply'}
             </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={discardAction !== null}
+        onOpenChange={(next) => !next && setDiscardAction(null)}
+      >
+        <AlertDialogContent onClick={(e) => e.stopPropagation()}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {changedKeys.length + deletedKeys.length} change
+              {changedKeys.length + deletedKeys.length === 1 ? ' has' : 's have'} not been saved to
+              the cluster.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep editing</AlertDialogCancel>
+            <AlertDialogAction onClick={discardChanges}>Discard</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

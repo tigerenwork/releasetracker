@@ -360,7 +360,7 @@ Migration: generated via drizzle-kit (repo convention: `drizzle.config.ts` + `sc
 | Empty patch (nothing changed) | rejected client-side | Save disabled until a change exists |
 | Patch > 1 MiB | 400 `EXECUTION_FAILED` | Error banner |
 | ConfigMap > 1 MiB on read | `truncated:true` | Editor read-only with warning (no silent data loss on save) |
-| Concurrent edit conflict | merge patch is last-writer-wins per key | Note in confirm dialog: "changes apply per key; concurrent edits to the same key are overwritten" |
+| Concurrent edit conflict | merge patch is last-writer-wins per key | The target is re-read just before applying. If an edited key changed since it was loaded, nothing is saved and the new value is shown (see `docs/PROPOSAL-CONFIGMAP-COMPARE.md` §5) |
 | `null`-valued key collides with real data | n/a — ConfigMap values are strings only, merge-patch `null` = delete is unambiguous | — |
 | Last-edit persistence fails | n/a (server action error) | Non-blocking: edit already applied; log + silent or toast warning |
 
